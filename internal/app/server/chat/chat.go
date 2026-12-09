@@ -67,6 +67,9 @@ type ChatManager struct {
 	retainedSessionCleanupTimer  *time.Timer
 	retainedSessionCleanupTarget *ChatSession
 	retainedSessionIdleTimeout   time.Duration
+
+	userTextInterceptor UserTextInterceptor
+	discussionActive    atomic.Bool
 }
 
 type pendingSpeakRequest struct {
@@ -122,6 +125,14 @@ type brokerOnlineAwareTransport interface {
 }
 
 type ChatManagerOption func(*ChatManager)
+
+type UserTextInterceptor func(ctx context.Context, deviceID, text string) (bool, error)
+
+func WithUserTextInterceptor(interceptor UserTextInterceptor) ChatManagerOption {
+	return func(c *ChatManager) {
+		c.userTextInterceptor = interceptor
+	}
+}
 
 var (
 	chatHookAsyncExecutorOnce sync.Once
@@ -782,6 +793,8 @@ func (c *ChatManager) ensureSessionInternal(allowFreshHello bool) (*ChatSession,
 			c.hookHub,
 			c.transformRegistry,
 			WithChatSessionCloseHandler(c.handleSessionClosed),
+			WithChatSessionUserTextInterceptor(c.userTextInterceptor),
+			WithChatSessionDiscussionActive(func() bool { return c.discussionActive.Load() }),
 		)
 		c.startingSession = session
 		c.startingSessionDone = make(chan struct{})
@@ -1209,6 +1222,17 @@ func (c *ChatManager) GetServerTransport() *ServerTransport {
 		return nil
 	}
 	return c.serverTransport
+}
+
+// SendPeerSpeech sends a robot-to-robot discussion event to this device.
+func (c *ChatManager) SendPeerSpeech(state, text string, options PeerSpeechOptions) error {
+	if c == nil || c.serverTransport == nil {
+		return fmt.Errorf("chat manager or server transport is nil")
+	}
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return fmt.Errorf("device %s connection is closed", c.GetDeviceId())
+	}
+	return c.serverTransport.SendPeerSpeech(state, text, options)
 }
 
 func (c *ChatManager) SendNotify(audioURL string, subtitles []NotifySubtitle) error {

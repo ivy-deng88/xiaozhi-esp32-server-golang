@@ -29,6 +29,17 @@ type udpSessionProvider interface {
 	GetUdpSession() *mqtt_udp.UdpSession
 }
 
+// PeerSpeechOptions describes a robot-to-robot discussion event sent to one device.
+type PeerSpeechOptions struct {
+	RoomID         string
+	TurnID         uint64
+	OriginDeviceID string
+	SpeakerName    string
+	PeerID         string
+	Role           string
+	Priority       string
+}
+
 // DrainPendingAudio clears transport-level buffered audio before an interrupt stop.
 func (s *ServerTransport) DrainPendingAudio() int {
 	if s == nil || s.transport == nil {
@@ -130,6 +141,36 @@ func (s *ServerTransport) SendNotify(audioURL string, subtitles []NotifySubtitle
 		Subtitles: subtitles,
 	}
 	bytes, err := json.Marshal(notifyMsg)
+	if err != nil {
+		return err
+	}
+	return s.transport.SendCmd(bytes)
+}
+
+// SendPeerSpeech sends a robot-to-robot discussion control message.
+// state uses the existing MessageState* values: start/sentence_start/stop/abort.
+func (s *ServerTransport) SendPeerSpeech(state, text string, options PeerSpeechOptions) error {
+	if s == nil || s.transport == nil {
+		return fmt.Errorf("server transport is nil")
+	}
+	sessionID := ""
+	if s.clientState != nil {
+		sessionID = s.clientState.SessionID
+	}
+	msg := ServerMessage{
+		Type:           ServerMessageTypePeer,
+		Text:           text,
+		SessionID:      sessionID,
+		State:          state,
+		RoomID:         options.RoomID,
+		TurnID:         options.TurnID,
+		OriginDeviceID: options.OriginDeviceID,
+		SpeakerName:    options.SpeakerName,
+		PeerID:         options.PeerID,
+		Role:           options.Role,
+		Priority:       options.Priority,
+	}
+	bytes, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}

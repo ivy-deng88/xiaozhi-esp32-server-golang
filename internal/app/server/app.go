@@ -37,8 +37,9 @@ type App struct {
 	mqttUdpMu      sync.RWMutex
 
 	// ChatManager管理 - 使用concurrent map
-	chatManagers  cmap.ConcurrentMap[string, *chat.ChatManager]
-	notifyService *notify.NotifyService
+	chatManagers      cmap.ConcurrentMap[string, *chat.ChatManager]
+	notifyService     *notify.NotifyService
+	discussionManager *DiscussionManager
 }
 
 func NewApp() *App {
@@ -46,6 +47,7 @@ func NewApp() *App {
 	app := &App{
 		chatManagers: cmap.New[*chat.ChatManager](),
 	}
+	app.discussionManager = NewDiscussionManager(app)
 	app.initNotifyService()
 	mcp.RegisterCurrentDeviceTransportResolver(func(deviceID string) string {
 		chatManager, exists := app.GetChatManager(deviceID)
@@ -353,7 +355,11 @@ func (a *App) OnNewConnection(transport types.IConn) {
 	}
 
 	// 创建新的ChatManager
-	chatManager, err := chat.NewChatManager(deviceID, transport)
+	chatManager, err := chat.NewChatManager(
+		deviceID,
+		transport,
+		chat.WithUserTextInterceptor(app.discussionManager.TryHandle),
+	)
 	if err != nil {
 		log.Errorf("创建chatManager失败: %v", err)
 		return
@@ -361,6 +367,9 @@ func (a *App) OnNewConnection(transport types.IConn) {
 
 	// 存储ChatManager
 	a.chatManagers.Set(deviceID, chatManager)
+	if a.discussionManager != nil {
+		a.discussionManager.SyncDeviceDiscussionMode(deviceID, chatManager.SetDiscussionActive)
+	}
 
 	if notifyLifecycleOnManager {
 		a.DeviceOnline(deviceID)
@@ -539,15 +548,15 @@ func (a *App) registerHandler() {
 // 向客户端注入消息
 func (a *App) HandleInjectMsg(ctx context.Context, eventType string, eventData map[string]interface{}) (string, error) {
 	type InjectMsg struct {
-		Mode        string                    `json:"mode"`
-		SkipLlm     bool                      `json:"skip_llm"`
-		AutoListen  *bool                     `json:"auto_listen"`
-		DeviceId    string                    `json:"device_id"`
-		Message     string                    `json:"message"`
-		Voice       string                    `json:"voice,omitempty"`
-		TTSConfigID string                    `json:"tts_config_id,omitempty"`
-		Speed       float64                   `json:"speed,omitempty"`
-		AudioURL    string                    `json:"audio_url,omitempty"`
+		Mode        string                     `json:"mode"`
+		SkipLlm     bool                       `json:"skip_llm"`
+		AutoListen  *bool                      `json:"auto_listen"`
+		DeviceId    string                     `json:"device_id"`
+		Message     string                     `json:"message"`
+		Voice       string                     `json:"voice,omitempty"`
+		TTSConfigID string                     `json:"tts_config_id,omitempty"`
+		Speed       float64                    `json:"speed,omitempty"`
+		AudioURL    string                     `json:"audio_url,omitempty"`
 		Subtitles   []msg_types.NotifySubtitle `json:"subtitles,omitempty"`
 	}
 	bodyBytes, _ := json.Marshal(eventData)

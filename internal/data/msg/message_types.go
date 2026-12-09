@@ -44,6 +44,15 @@ const (
 	ServerMessageTypeGoodBye      = "goodbye"       // 再见消息
 	ServerMessageTypeSpeakRequest = "speak_request" // 主动播报请求
 	ServerMessageTypeNotify       = "notify"        // 异步单向语音通知
+	ServerMessageTypePeer         = "peer"          // 机器人对机器人讨论事件
+)
+
+// peer 消息语义常量
+const (
+	PeerRoleBot          = "bot"
+	PeerRoleHuman        = "human"
+	PeerPriorityNormal   = "normal"
+	PeerPriorityCritical = "critical"
 )
 
 // 消息状态常量
@@ -88,15 +97,22 @@ type ServerNotifyMessage struct {
 
 // ServerMessage 表示服务器消息
 type ServerMessage struct {
-	Type        string                   `json:"type"`
-	Text        string                   `json:"text,omitempty"`
-	SessionID   string                   `json:"session_id,omitempty"`
-	Version     int                      `json:"version"`
-	State       string                   `json:"state,omitempty"`
-	Transport   string                   `json:"transport,omitempty"`
-	AudioFormat *types_audio.AudioFormat `json:"audio_params,omitempty"`
-	Emotion     string                   `json:"emotion,omitempty"`
-	AutoListen  *bool                    `json:"auto_listen,omitempty"`
-	Udp         *UdpConfig               `json:"udp,omitempty"`
-	PayLoad     json.RawMessage          `json:"payload,omitempty"`
+	Type           string                   `json:"type"`
+	Text           string                   `json:"text,omitempty"`
+	SessionID      string                   `json:"session_id,omitempty"`
+	Version        int                      `json:"version"`
+	State          string                   `json:"state,omitempty"`
+	Transport      string                   `json:"transport,omitempty"`
+	AudioFormat    *types_audio.AudioFormat `json:"audio_params,omitempty"`
+	Emotion        string                   `json:"emotion,omitempty"`
+	AutoListen     *bool                    `json:"auto_listen,omitempty"`
+	Udp            *UdpConfig               `json:"udp,omitempty"`
+	PayLoad        json.RawMessage          `json:"payload,omitempty"`
+	RoomID         string                   `json:"room_id,omitempty"`
+	TurnID         uint64                   `json:"turn_id,omitempty"`
+	OriginDeviceID string                   `json:"origin_device_id,omitempty"`
+	SpeakerName    string                   `json:"speaker_name,omitempty"`
+	PeerID         string                   `json:"peer_id,omitempty"`
+	Role           string                   `json:"role,omitempty"`
+	Priority       string                   `json:"priority,omitempty"`
 }

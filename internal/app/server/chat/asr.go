@@ -325,7 +325,10 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 					if state.IsRealTime() && viper.GetInt("chat.realtime_mode") == 1 && continuousVoiceDuration > 360 {
 						// 只有在未触发过的情况下才执行，确保只执行一次
 						if !hasTriggeredCancel {
-							if a.session != nil && a.session.isRealtimeMcpAudioGateActive() {
+							if a.session != nil && a.session.isDiscussionActive() {
+								log.Debugf("设备 %s 讨论模式激活，跳过VAD打断", state.DeviceID)
+								hasTriggeredCancel = true
+							} else if a.session != nil && a.session.isRealtimeMcpAudioGateActive() {
 								log.Debugf("设备 %s realtime媒体播放门控激活，跳过VAD打断", state.DeviceID)
 								hasTriggeredCancel = true
 							} else {
@@ -439,6 +442,10 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 											peekResult.Confidence,
 											peekResult.Threshold,
 										)
+										if a.session != nil && a.session.isDiscussionActive() {
+											log.Debugf("设备 %s 讨论模式激活，跳过speaker peek打断", state.DeviceID)
+											return
+										}
 										if a.session != nil && a.session.isRealtimeMcpAudioGateActive() {
 											log.Debugf("设备 %s realtime媒体播放门控激活，跳过speaker peek打断", state.DeviceID)
 											return
@@ -788,6 +795,10 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 				//如果是realtime模式下，需要停止 当前的llm和tts
 				if state.IsRealTime() && viper.GetInt("chat.realtime_mode") == 2 {
 					shouldInterrupt := true
+					if a.session != nil && a.session.isDiscussionActive() {
+						shouldInterrupt = false
+						log.Debugf("设备 %s 讨论模式激活，跳过ASR结果打断", state.DeviceID)
+					}
 					if a.session != nil && a.session.isRealtimeMcpAudioGateActive() {
 						shouldInterrupt = false
 						log.Debugf("设备 %s realtime媒体播放门控激活，延后到ASR final门控判定，跳过ASR结果打断", state.DeviceID)

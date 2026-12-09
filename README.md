@@ -56,7 +56,11 @@ xiaozhi-esp32-server-golang 是一款高性能、全流式的 AI 后端服务，
 **安装依赖**（以 Ubuntu 为例）
 
 ```bash
-# Go 1.20+
+# Go 1.24.11（项目通过 GOTOOLCHAIN 固定版本，不影响本机其他 Go 版本）
+export GOTOOLCHAIN=go1.24.11
+export GOPROXY=https://goproxy.cn,direct
+go version
+
 # Opus 编解码
 sudo apt-get install -y pkg-config libopus0 libopusfile-dev
 
@@ -81,15 +85,23 @@ sudo apt install -y libc++1 libc++abi1
 
 ```bash
 # 编译
-go build -o xiaozhi_server ./cmd/server/
+make build
+
+# 或直接指定工具链
+GOTOOLCHAIN=go1.24.11 go build -o xiaozhi_server ./cmd/server/
 
 # 启动（配置文件详见 config/config.yaml）
 ./xiaozhi_server -c config/config.yaml
 ```
 
+项目根目录提供了 `.envrc` 和 `Makefile`，推荐使用 `direnv allow` 或直接执行 `source .envrc` 固定当前终端使用的 Go 版本。`make test`、`make test-discussion`、`make test-manager` 都会自动使用 Go 1.24.11 和国内代理。
+
 ---
 
 ## 📚 文档导航 | Docs
+
+### 版本相关
+- [v0.0.1 版本说明（多设备机器人讨论 MVP）](doc/release_notes_v0.0.1.md)
 
 ### 部署相关
 - [一键启动包教程](doc/quickstart_bundle_tutorial.md)

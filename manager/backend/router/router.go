@@ -41,6 +41,7 @@ func Setup(db *gorm.DB, cfg *config.Config) *gin.Engine {
 		EndpointAuthToken:   endpointAuthToken,
 	}
 	deviceActivationController := &controllers.DeviceActivationController{DB: db}
+	discussionController := &controllers.DiscussionController{DB: db}
 	setupController := &controllers.SetupController{DB: db}
 	speakerGroupController := controllers.NewSpeakerGroupController(db, cfg)
 	voiceCloneController := controllers.NewVoiceCloneController(db, cfg)
@@ -91,6 +92,7 @@ func Setup(db *gorm.DB, cfg *config.Config) *gin.Engine {
 			internal.POST("/internal/pool/stats", poolStatsController.ReportPoolStats)                             // 上报资源池统计数据（内部服务接口）
 			internal.POST("/internal/devices/:device_name/switch-role", adminController.SwitchDeviceRoleByNameInternal)
 			internal.POST("/internal/devices/:device_name/restore-default-role", adminController.RestoreDeviceDefaultRoleInternal)
+			internal.GET("/internal/discussion/devices", discussionController.ListDiscussionDevices)
 		}
 
 		// 需要认证的路由

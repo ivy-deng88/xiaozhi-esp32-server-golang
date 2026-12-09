@@ -111,6 +111,9 @@ type ChatSession struct {
 
 	hookHub      *chathooks.Hub
 	closeHandler func(session *ChatSession, reason string)
+
+	userTextInterceptor UserTextInterceptor
+	discussionActive    func() bool
 }
 
 type ChatSessionOption func(*ChatSession)
@@ -118,6 +121,18 @@ type ChatSessionOption func(*ChatSession)
 func WithChatSessionCloseHandler(handler func(session *ChatSession, reason string)) ChatSessionOption {
 	return func(s *ChatSession) {
 		s.closeHandler = handler
+	}
+}
+
+func WithChatSessionUserTextInterceptor(interceptor UserTextInterceptor) ChatSessionOption {
+	return func(s *ChatSession) {
+		s.userTextInterceptor = interceptor
+	}
+}
+
+func WithChatSessionDiscussionActive(active func() bool) ChatSessionOption {
+	return func(s *ChatSession) {
+		s.discussionActive = active
 	}
 }
 
@@ -752,6 +767,11 @@ func (s *ChatSession) scheduleDetectLLM(text string) {
 }
 
 func (s *ChatSession) HandleListenDetect(msg *ClientMessage) error {
+	if s.isDiscussionActive() {
+		log.Debugf("设备 %s 讨论模式忽略 listen detect: %q", msg.DeviceID, openClawLogSnippet(msg.Text, 32))
+		return nil
+	}
+
 	// 新的 detect 到来时，先取消上一条尚未触发的 detect->LLM debounce，
 	// 避免旧前导文本在稍后被重复送入 LLM 队列。
 	s.cancelPendingDetectLLM()
@@ -1108,6 +1128,10 @@ func (s *ChatSession) InterruptAndClearTTSQueue() {
 }
 
 func (s *ChatSession) InterruptAndClearTTSQueueWithReason(reason string) {
+	if s.isDiscussionActive() {
+		log.Debugf("讨论模式跳过 TTS 队列打断: device=%s reason=%s", s.clientState.DeviceID, normalizeTTSReason(reason))
+		return
+	}
 	log.Infof("interrupt and clear tts queue requested: device=%s reason=%s state={%s}", s.clientState.DeviceID, normalizeTTSReason(reason), s.ttsManager.debugState())
 	if s.mediaPlayer != nil {
 		if err := s.mediaPlayer.Suspend(); err != nil && !errors.Is(err, context.Canceled) {
@@ -1120,6 +1144,10 @@ func (s *ChatSession) InterruptAndClearTTSQueueWithReason(reason string) {
 
 // handleAbortMessage 处理中止消息
 func (s *ChatSession) HandleAbortMessage(msg *ClientMessage) error {
+	if s.isDiscussionActive() {
+		log.Infof("设备 %s 讨论模式忽略 abort，停止讨论请说停止词", msg.DeviceID)
+		return nil
+	}
 	s.cancelPendingDetectLLM()
 	if s.isRealtimeAudio() {
 		if s.realtimeAudio == nil {
@@ -1241,7 +1269,7 @@ func (s *ChatSession) HandleListenStart(msg *ClientMessage) error {
 		}
 
 		s.clientState.RecordCommandArrival(CommandTypeListenStart, now)
-		if shouldInterruptOutputOnListenStart(msg.Mode, s.clientState.IsWelcomePlaying) {
+		if !s.isDiscussionActive() && shouldInterruptOutputOnListenStart(msg.Mode, s.clientState.IsWelcomePlaying) {
 			// 非欢迎语保护场景下，listen start 代表新一轮监听接管，
 			// 需要主动停止当前 TTS/LLM，避免说和听同时进行。
 			s.StopSpeakingWithReason(true, fmt.Sprintf("HandleListenStart mode=%s", msg.Mode))
@@ -1271,7 +1299,9 @@ func (s *ChatSession) HandleListenStart(msg *ClientMessage) error {
 	// 更新模式、停止旧输出，然后异步拉起 OnListenStart 做 ASR 初始化。
 	s.clientState.ListenMode = msg.Mode
 	log.Infof("设备 %s 拾音模式: %s", msg.DeviceID, msg.Mode)
-	s.StopSpeakingWithReason(true, fmt.Sprintf("HandleListenStart mode=%s", msg.Mode))
+	if !s.isDiscussionActive() {
+		s.StopSpeakingWithReason(true, fmt.Sprintf("HandleListenStart mode=%s", msg.Mode))
+	}
 
 	startSeq := s.beginListenStart()
 	go func() {
@@ -1326,7 +1356,8 @@ func (s *ChatSession) OnListenStart(startSeq uint64, shouldStartAudioIdleWindow 
 
 	// realtime 模式：跳过 Destroy，保持 ASR 持续运行，但清空 AudioBuffer
 	var ctx context.Context
-	if s.clientState.IsRealTime() {
+	preserveSession := s.clientState.IsRealTime() || s.isDiscussionActive()
+	if preserveSession {
 		s.clientState.AsrAudioBuffer.ClearAsrAudioData()
 	} else {
 		s.stopSpeakingMu.Lock()
@@ -1353,7 +1384,7 @@ func (s *ChatSession) OnListenStart(startSeq uint64, shouldStartAudioIdleWindow 
 		s.stopSpeakingMu.Unlock()
 	}
 
-	if s.clientState.IsRealTime() {
+	if preserveSession {
 		s.clientState.SetListenPhase(ListenPhaseStarting)
 		s.clientState.SetStatus(ClientStatusListening)
 		ctx = s.clientState.SessionCtx.Get(s.clientState.Ctx)
@@ -1456,8 +1487,15 @@ func (s *ChatSession) AddAsrResultToQueueWithOptions(text string, speakerResult 
 		return nil
 	}
 	ctx := s.clientState.AfterAsrSessionCtx.Get(sessionCtx)
+	if options.ttsTracker != nil {
+		ctx = context.WithValue(ctx, ttsTurnTrackerKey, options.ttsTracker)
+	}
 	ctx = withTTSPlaybackStartHook(ctx, options.onTTSPlaybackStart)
 	ctx = withTTSTurnEndPolicy(ctx, options.ttsTurnEndPolicy)
+	ctx = withLLMTurnReplyCallback(ctx, options.onLLMTurnReply)
+	if options.discussionTurn {
+		ctx = withDiscussionTurn(ctx)
+	}
 
 	item := AsrResponseChannelItem{
 		ctx:           ctx,
@@ -1605,14 +1643,40 @@ func (s *ChatSession) actionDoChat(ctx context.Context, text string, speakerResu
 	deviceID := strings.TrimSpace(s.clientState.DeviceID)
 	openclawSessionID := strings.TrimSpace(s.clientState.SessionID)
 	trimmedText := strings.TrimSpace(text)
+	discussionTurn := isDiscussionTurnContext(ctx)
 
-	handledByRealtimeGate, gateErr := s.tryHandleRealtimeMcpAudioASR(ctx, trimmedText)
-	if handledByRealtimeGate {
-		return gateErr
+	if !discussionTurn {
+		if s.isDiscussionActive() {
+			if s.userTextInterceptor != nil {
+				handled, interceptorErr := s.userTextInterceptor(ctx, deviceID, text)
+				if interceptorErr != nil {
+					log.Warnf("设备 %s 讨论模式拦截处理失败: %v", deviceID, interceptorErr)
+				}
+				if handled {
+					return nil
+				}
+			}
+			log.Infof("设备 %s 处于讨论模式，忽略普通输入: %q", deviceID, openClawLogSnippet(trimmedText, 64))
+			return nil
+		}
+
+		if s.userTextInterceptor != nil {
+			handled, interceptorErr := s.userTextInterceptor(ctx, deviceID, text)
+			if handled {
+				return interceptorErr
+			}
+		}
+	}
+
+	if !discussionTurn {
+		handledByRealtimeGate, gateErr := s.tryHandleRealtimeMcpAudioASR(ctx, trimmedText)
+		if handledByRealtimeGate {
+			return gateErr
+		}
 	}
 
 	openclawManager := openclaw.GetManager()
-	if s.clientState.DeviceConfig.OpenClaw.Allowed {
+	if !discussionTurn && s.clientState.DeviceConfig.OpenClaw.Allowed {
 		isOpenClawMode := openclawManager.IsModeEnabled(agentID, deviceID)
 		isEnterKeyword := s.isOpenClawEnterKeyword(text)
 		isExitKeyword := false
@@ -1692,14 +1756,14 @@ func (s *ChatSession) actionDoChat(ctx context.Context, text string, speakerResu
 			isEnterKeyword,
 			openClawLogSnippet(trimmedText, 64),
 		)
-	} else {
+	} else if !discussionTurn {
 		s.finishOpenClawWarmup("", false)
 		if openclawManager.ExitMode(agentID, deviceID) {
 			log.Debugf("OpenClaw配置未开启，已强制退出模式: agent=%s device=%s", agentID, deviceID)
 		}
 	}
 
-	if s.checkExitWords(text) {
+	if !discussionTurn && s.checkExitWords(text) {
 		// 发布退出聊天事件
 		eventbus.Get().Publish(eventbus.TopicExitChat, &eventbus.ExitChatEvent{
 			ClientState: s.clientState,
@@ -1772,6 +1836,13 @@ func (s *ChatSession) actionDoChat(ctx context.Context, text string, speakerResu
 		return fmt.Errorf("发送带工具的 LLM 请求失败: %v", err)
 	}
 	return nil
+}
+
+func (s *ChatSession) isDiscussionActive() bool {
+	if s == nil || s.discussionActive == nil {
+		return false
+	}
+	return s.discussionActive()
 }
 
 func hasAvailableKnowledgeBase(knowledgeBases []types.KnowledgeBaseRef) bool {

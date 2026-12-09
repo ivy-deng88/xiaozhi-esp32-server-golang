@@ -16,6 +16,20 @@ chat:
   speak_request_reuse_window_ms: 60000 # MQTT-UDP 主动播报链路复用窗口（毫秒）
   realtime_mode: 4 # 1: vad打断模式 2: asr打断模式 3: asr时识别到声纹时进行打断 4. asr出结果打断(兼容流式或离线)
 
+# 多设备机器人讨论配置
+discussion:
+  enabled: true
+  # 向参与讨论的机器人下发 type=peer 状态事件，用于端侧显示对端发言者并抑制回声
+  send_peer_events: true
+  max_rounds: 2
+  max_participants: 4
+  turn_timeout_seconds: 90
+  roster_cache_seconds: 60
+  gap_ms: 400
+  transcript_reply_max_chars: 200
+  trigger_keywords: ["讨论一下", "商量一下", "聊一聊", "你们说说", "讨论", "商量", "辩论", "聊聊"]
+  stop_keywords: ["停止讨论", "结束讨论", "别讨论了", "不要讨论了", "讨论结束"]
+
 chat_hooks:
   enabled: true
   async:

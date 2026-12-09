@@ -44,6 +44,8 @@ const (
 	ttsTurnEndPolicyKey
 	ttsTurnEndPolicyHandlerKey
 	ttsTurnPlaybackSettledKey
+	llmTurnReplyNotifierKey
+	discussionTurnKey
 )
 
 const (
@@ -109,7 +111,50 @@ type llmResponseChannelOptions struct {
 	onStartFunc        func(args ...any)
 	onEndFunc          func(err error, args ...any)
 	onTTSPlaybackStart func()
+	onLLMTurnReply     func(text string, err error)
+	discussionTurn     bool
 	ttsTurnEndPolicy   ttsTurnEndPolicy
+	ttsTracker         *ttsTurnTracker
+}
+
+type llmTurnReplyNotifier struct {
+	once sync.Once
+	fn   func(text string, err error)
+}
+
+func withLLMTurnReplyCallback(ctx context.Context, callback func(text string, err error)) context.Context {
+	if ctx == nil || callback == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, llmTurnReplyNotifierKey, &llmTurnReplyNotifier{fn: callback})
+}
+
+func notifyLLMTurnReply(ctx context.Context, text string, err error) {
+	if ctx == nil {
+		return
+	}
+	notifier, ok := ctx.Value(llmTurnReplyNotifierKey).(*llmTurnReplyNotifier)
+	if !ok || notifier == nil || notifier.fn == nil {
+		return
+	}
+	notifier.once.Do(func() {
+		notifier.fn(text, err)
+	})
+}
+
+func withDiscussionTurn(ctx context.Context) context.Context {
+	if ctx == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, discussionTurnKey, true)
+}
+
+func isDiscussionTurnContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	value, _ := ctx.Value(discussionTurnKey).(bool)
+	return value
 }
 
 type ttsPlaybackStartHook func()
@@ -597,6 +642,9 @@ func (l *LLMManager) AddTextToTTSQueueWithOptions(text string, options llmRespon
 
 	sessionCtx := l.clientState.SessionCtx.Get(l.clientState.Ctx)
 	ctx := l.clientState.AfterAsrSessionCtx.Get(sessionCtx)
+	if options.ttsTracker != nil {
+		ctx = context.WithValue(ctx, ttsTurnTrackerKey, options.ttsTracker)
+	}
 	ctx = withTTSPlaybackStartHook(ctx, options.onTTSPlaybackStart)
 	ctx = withTTSTurnEndPolicy(ctx, options.ttsTurnEndPolicy)
 	if err := l.HandleLLMResponseChannelAsyncWithOptions(ctx, msg, llmResponseChan, options); err != nil {
@@ -653,6 +701,10 @@ func (l *LLMManager) handleLLMResponseChannelAsync(ctx context.Context, userMess
 	ctx = ensureTTSTurnTrackerInContext(ctx)
 	ctx = withTTSPlaybackStartHook(ctx, options.onTTSPlaybackStart)
 	ctx = withTTSTurnEndPolicy(ctx, options.ttsTurnEndPolicy)
+	ctx = withLLMTurnReplyCallback(ctx, options.onLLMTurnReply)
+	if options.discussionTurn {
+		ctx = withDiscussionTurn(ctx)
+	}
 
 	needSendTtsCmd := true
 	val := ctx.Value("nest")
@@ -715,6 +767,8 @@ func (l *LLMManager) handleLLMResponseChannelAsync(ctx context.Context, userMess
 
 			// 只有在首次调用（nest<=1）时才发送事件
 			if nest <= 1 {
+				notifyLLMTurnReply(ctx, strFullText, err)
+
 				// 从 LLMManager 中获取 MessageID（Assistant 角色）
 				// 如果没有找到 MessageID，说明第一阶段保存未完成，不进行第二阶段更新
 				messageID, ok := l.GetLastMessageID(string(schema.Assistant))
@@ -804,6 +858,12 @@ func (l *LLMManager) HandleLLMResponseChannelSync(ctx context.Context, userMessa
 		l.session.TraceLlmEnd(ctx, time.Now().UnixMilli(), err)
 	}
 	strFullText := fullText.String()
+	defer func() {
+		if nest, ok := ctx.Value("nest").(int); ok && nest > 1 {
+			return
+		}
+		notifyLLMTurnReply(ctx, strFullText, err)
+	}()
 
 	if needSendTtsCmd {
 		l.finishTTSTurnWithReason(ctx, err, result, "LLMManager.HandleLLMResponseChannelSync end")
@@ -1040,6 +1100,7 @@ func (l *LLMManager) DoLLmRequest(ctx context.Context, userMessage *schema.Messa
 		einoTools = payload.Tools
 		if stop {
 			log.Infof("LLM_INPUT hook 请求停止当前流程")
+			notifyLLMTurnReply(ctx, "", fmt.Errorf("LLM_INPUT hook 终止本轮请求"))
 			return nil
 		}
 	}
@@ -1058,6 +1119,7 @@ func (l *LLMManager) DoLLmRequest(ctx context.Context, userMessage *schema.Messa
 	)
 	if err != nil {
 		log.Errorf("发送带工具的 LLM 请求失败, seesionID: %s, error: %v", l.clientState.SessionID, err)
+		notifyLLMTurnReply(ctx, "", err)
 		return fmt.Errorf("发送带工具的 LLM 请求失败: %v", err)
 	}
 
@@ -1068,6 +1130,7 @@ func (l *LLMManager) DoLLmRequest(ctx context.Context, userMessage *schema.Messa
 		_, err := l.HandleLLMResponseChannelSync(ctx, userMessage, responseSentences, einoTools)
 		if err != nil {
 			log.Errorf("处理 LLM 响应失败, seesionID: %s, error: %v", l.clientState.SessionID, err)
+			notifyLLMTurnReply(ctx, "", err)
 			return err
 		}
 	} else {
@@ -1075,6 +1138,7 @@ func (l *LLMManager) DoLLmRequest(ctx context.Context, userMessage *schema.Messa
 		err = l.HandleLLMResponseChannelAsync(ctx, userMessage, responseSentences)
 		if err != nil {
 			log.Errorf("处理 LLM 响应失败, seesionID: %s, error: %v", l.clientState.SessionID, err)
+			notifyLLMTurnReply(ctx, "", err)
 		}
 	}
 

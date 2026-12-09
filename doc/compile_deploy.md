@@ -76,9 +76,11 @@ git clone --recursive <repo-url>
 
 ### 3.2 推荐工具版本
 
-- Go：`1.24.x`，与 CI 中的 `1.24.4` 保持一致
+- Go：`1.24.11`，与 `go.mod` 的 `toolchain`、CI 和 Docker 构建保持一致
 - Node.js：`20.x`
 - npm：跟随 Node 20
+
+项目根目录的 `.envrc` 已固定 `GOTOOLCHAIN=go1.24.11` 并使用国内代理。可执行 `source .envrc`，或直接使用 `make go-version`、`make test`、`make test-manager` 等命令。
 
 ### 3.3 Linux 本地编译公共依赖
 
