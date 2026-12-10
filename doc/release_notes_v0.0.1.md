@@ -176,6 +176,45 @@ discussion:
 
 预期当前 TTS 停止，后续轮次取消，并播报“讨论已停止”。
 
+### 3.5 本地源码启动脚本
+
+对于修改过源码、无法直接使用官方一键启动包的 fork，可使用：
+
+```bash
+./scripts/run_local.sh all
+```
+
+该脚本会：
+
+- 加载 `.envrc` 固定 Go 1.24.11；
+- 自动修复本机 Go `GOTMPDIR` 临时目录缺失问题；
+- 从 `config/config.yaml` 读取 manager token；
+- 基于 `build/common/manager.json` 生成 `manager.local.json`；
+- 使用 SQLite 数据库 `data/xiaozhi.db`；
+- 分别编译并启动 manager 后端与主服务；
+- 将 PID 和日志写入 `run/local/`、`logs/`。
+
+常用命令：
+
+```bash
+./scripts/run_local.sh manager   # 只启动 manager
+./scripts/run_local.sh server    # 只启动主服务
+./scripts/run_local.sh stop      # 停止全部服务
+./scripts/run_local.sh restart   # 重启全部服务
+./scripts/run_local.sh status    # 查看状态
+./scripts/run_local.sh logs      # 查看日志
+```
+
+已有二进制时可跳过编译：
+
+```bash
+SKIP_BUILD=1 ./scripts/run_local.sh all
+```
+
+`config/config.yaml`、`manager.local.json`、`bin/local/`、`run/local/`、`logs/` 均已加入 `.gitignore`。其中 `config.yaml` 包含 API Key 和 Token，不应提交到仓库。
+
+脚本不构建控制台前端；如果 `manager/backend/static/dist` 为空，Web 控制台不可用，但 manager HTTP API 仍可使用。后台已保存的系统配置会覆盖 `config/config.yaml`，排查配置不生效时需要检查 manager 数据库中的系统配置。
+
 ## 4. 技术流程
 
 ```text
@@ -400,6 +439,8 @@ discussion:
 - `.envrc`
 - `.go-version`
 - `Makefile`
+- `scripts/run_local.sh`
+- `.gitignore`
 - `.github/workflows/build-release.yml`
 - `docker/Dockerfile`
 - `docker/Dockerfile.main`

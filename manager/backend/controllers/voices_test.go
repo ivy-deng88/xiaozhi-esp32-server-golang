@@ -18,7 +18,7 @@ func TestGetVoicesByModel(t *testing.T) {
 		{
 			model:            "cosyvoice-v3-flash",
 			expectedMinCount: 5,
-			containsVoice:    "longxiaochun",
+			containsVoice:    "longwan_v3",
 		},
 		{
 			model:            "cosyvoice-v2",
@@ -93,6 +93,18 @@ func TestLegacyQwenTTSDoesNotExposeQwen3OnlyVoices(t *testing.T) {
 	}
 }
 
+func TestCosyVoiceV3FlashDoesNotExposeLegacyVoices(t *testing.T) {
+	voices := GetVoicesByModel("cosyvoice-v3-flash")
+	for _, voice := range voices {
+		if voice.Value == "longwan" || voice.Value == "longxiaochun" {
+			t.Fatalf("cosyvoice-v3-flash unexpectedly exposes legacy voice %q", voice.Value)
+		}
+	}
+	if !IsVoiceSupported("cosyvoice-v3-flash", "longwan_v3") {
+		t.Fatal("cosyvoice-v3-flash should support longwan_v3")
+	}
+}
+
 func TestUnknownAliyunModelDoesNotMasqueradeAsQwen3(t *testing.T) {
 	if voices := GetAliyunQwenVoicesByModel("custom-unknown-model"); len(voices) != 0 {
 		t.Fatalf("unknown model returned %d system voices, want 0", len(voices))
@@ -116,4 +128,3 @@ func TestOpenAIVoiceOptions(t *testing.T) {
 		}
 	}
 }
-

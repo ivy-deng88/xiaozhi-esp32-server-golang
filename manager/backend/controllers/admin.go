@@ -1331,7 +1331,7 @@ func (ac *AdminController) TestConfigs(c *gin.Context) {
 		} else {
 			fullData, err := ac.getSystemConfigsData()
 			if err != nil {
-				fillResultError(result, body.Types, "vad", "asr", "llm", "tts", "获取系统配置失败")
+				fillResultError(result, body.Types, "获取系统配置失败", "vad", "asr", "llm", "tts")
 			} else {
 				for _, typ := range []string{"vad", "asr", "llm", "tts"} {
 					if v, ok := fullData[typ]; ok {
@@ -1405,7 +1405,7 @@ func (ac *AdminController) TestConfigs(c *gin.Context) {
 				defer cancel()
 				resp, err := ac.WebSocketController.SendRequestToClient(ctx, clientUUID, "POST", "/api/config/test", reqBody)
 				if err != nil {
-					fillResultError(result, body.Types, "vad", "asr", "llm", "tts", "主程序测试请求失败: "+err.Error())
+					fillResultError(result, body.Types, "主程序测试请求失败: "+err.Error(), "vad", "asr", "llm", "tts")
 				} else if resp.Status != 200 {
 					errMsg := resp.Error
 					if errMsg == "" && resp.Body != nil {
@@ -1413,7 +1413,7 @@ func (ac *AdminController) TestConfigs(c *gin.Context) {
 							errMsg = e
 						}
 					}
-					fillResultError(result, body.Types, "vad", "asr", "llm", "tts", errMsg)
+					fillResultError(result, body.Types, errMsg, "vad", "asr", "llm", "tts")
 				} else if resp.Status == 200 {
 					if resp.Body == nil {
 						for _, typ := range []string{"vad", "asr", "llm", "tts"} {
@@ -1425,6 +1425,7 @@ func (ac *AdminController) TestConfigs(c *gin.Context) {
 						for _, typ := range []string{"vad", "asr", "llm", "tts"} {
 							if r, ok := resp.Body[typ].(map[string]interface{}); ok {
 								result[typ] = r
+								logFailedConfigResults(typ, r)
 							} else if contains(body.Types, typ) && resp.Body[typ] != nil {
 								result[typ] = gin.H{"_error": gin.H{"ok": false, "message": "响应格式异常"}}
 							}
@@ -1486,12 +1487,29 @@ func (ac *AdminController) getConfigItemByTypeAndID(typ, configID string) map[st
 	return item
 }
 
-func fillResultError(result gin.H, types []string, keys ...string) {
-	msg := gin.H{"ok": false, "message": "请求异常"}
+func fillResultError(result gin.H, types []string, message string, keys ...string) {
+	if message == "" {
+		message = "请求异常"
+	}
+	log.Printf("[config_test] 失败: %s", message)
+	msg := gin.H{"ok": false, "message": message}
 	for _, k := range keys {
 		if contains(types, k) {
 			result[k] = gin.H{"_error": msg}
 		}
+	}
+}
+
+func logFailedConfigResults(kind string, results map[string]interface{}) {
+	for configID, raw := range results {
+		item, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if passed, _ := item["ok"].(bool); passed {
+			continue
+		}
+		log.Printf("[config_test] %s config_id=%s 失败: %s", kind, configID, fmt.Sprint(item["message"]))
 	}
 }
 

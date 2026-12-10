@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -67,8 +68,16 @@ func (a *AliyunFunASR) getConn(ctx context.Context) (*websocket.Conn, error) {
 	}
 	header := make(http.Header)
 	header.Add("Authorization", fmt.Sprintf("bearer %s", apiKey))
-	conn, _, err := a.dialer.DialContext(ctx, a.config.WsURL, header)
+	conn, resp, err := a.dialer.DialContext(ctx, a.config.WsURL, header)
 	if err != nil {
+		if resp != nil {
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+			if detail := strings.TrimSpace(string(body)); detail != "" {
+				return nil, fmt.Errorf("connect websocket failed: status=%s body=%s: %w", resp.Status, detail, err)
+			}
+			return nil, fmt.Errorf("connect websocket failed: status=%s: %w", resp.Status, err)
+		}
 		return nil, fmt.Errorf("connect websocket failed: %w", err)
 	}
 	a.conn = conn

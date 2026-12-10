@@ -335,6 +335,61 @@ cd asr_server
 5. 主程序 `cmd/server`
 6. 控制台前端 `manager/frontend`
 
+### 4.6 本地启动脚本
+
+对于日常开发或修改过源码的 fork，仓库提供 `scripts/run_local.sh`，用于按上面的依赖顺序启动 manager 后端和主程序：
+
+```bash
+# 首次启动或源码有改动
+./scripts/run_local.sh all
+
+# 只启动某个服务
+./scripts/run_local.sh manager
+./scripts/run_local.sh server
+
+# 运维操作
+./scripts/run_local.sh stop
+./scripts/run_local.sh restart
+./scripts/run_local.sh status
+./scripts/run_local.sh logs
+```
+
+脚本行为：
+
+1. 自动加载 `.envrc`，使用项目固定的 Go 1.24.11 和 GOPROXY。
+2. 自动修复 Go `GOTMPDIR` 指向的临时目录不存在问题。
+3. 从 `config/config.yaml` 读取 `manager.auth_token` 与 `manager.endpoint_auth_token`。
+4. 基于 `build/common/manager.json` 生成 `manager.local.json`，强制使用 SQLite：
+   ```text
+   ./data/xiaozhi.db
+   ```
+5. 分别编译 `manager_server` 和 `xiaozhi_server` 到 `bin/local/`。
+6. 先等待 manager 监听 `8080`，再启动主服务并等待 `8989`。
+7. PID 写入 `run/local/`，日志写入 `logs/`。
+
+不需要重新编译时：
+
+```bash
+SKIP_BUILD=1 ./scripts/run_local.sh all
+```
+
+生成或运行产生的以下内容均已加入 `.gitignore`，不会提交到仓库：
+
+```text
+config/config.yaml
+manager.local.json
+bin/local/
+run/local/
+logs/
+```
+
+使用前请注意：
+
+- 主程序编译仍依赖 Opus、Opusfile、ONNX Runtime 等原生库；
+- 脚本不构建控制台前端，缺少 `manager/backend/static/dist` 时 Web 页面不可用；
+- 主程序会通过 `config_provider: manager` 拉取后台系统配置，后台已保存的 VAD/ASR/LLM/TTS/OTA 配置会覆盖 `config/config.yaml`；
+- 首次使用 Web 控制台前，仍需通过 `/api/setup/status` 和 `/api/setup/initialize` 或在页面中初始化管理员账号。
+
 ## 5. 与 Release 一致的 AIO 打包流程
 
 如果你的目标是复刻当前仓库的发布包，而不是分离部署，建议按 CI 思路执行。

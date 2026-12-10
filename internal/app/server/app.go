@@ -355,10 +355,15 @@ func (a *App) OnNewConnection(transport types.IConn) {
 	}
 
 	// 创建新的ChatManager
+	var userTextInterceptor chat.UserTextInterceptor
+	if a.discussionManager != nil {
+		userTextInterceptor = a.discussionManager.TryHandle
+	}
+
 	chatManager, err := chat.NewChatManager(
 		deviceID,
 		transport,
-		chat.WithUserTextInterceptor(app.discussionManager.TryHandle),
+		chat.WithUserTextInterceptor(userTextInterceptor),
 	)
 	if err != nil {
 		log.Errorf("创建chatManager失败: %v", err)

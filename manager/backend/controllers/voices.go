@@ -75,7 +75,79 @@ var ModelVoiceMap = map[string][]VoiceInfo{
 		{Value: "Momo", Label: "茉兔", Description: "撒娇搞怪，逗你开心（女性）"},
 	},
 
-	// 阿里云百炼 CosyVoice 系列（cosyvoice-v3-flash / cosyvoice-v2 / cosyvoice-v1 / cosyvoice-3b-latest）
+	// 阿里云百炼 CosyVoice v3 Flash 系统音色。
+	// 注意：v3-flash 的 voice 参数必须使用 v3 系列 ID，不能混用 v1/v2 的 longwan/longxiaochun 等旧 ID。
+	"cosyvoice-v3-flash": {
+		{Value: "longanyang", Label: "龙安洋", Description: "阳光大男孩"},
+		{Value: "longanhuan_v3", Label: "龙安欢（V3）", Description: "欢脱元气女"},
+		{Value: "longanhuan", Label: "龙安欢", Description: "欢脱元气女"},
+		{Value: "longhuhu_v3", Label: "龙呼呼", Description: "天真烂漫女童"},
+		{Value: "longpaopao_v3", Label: "龙泡泡", Description: "飞天泡泡音"},
+		{Value: "longjielidou_v3", Label: "龙杰力豆", Description: "阳光顽皮男"},
+		{Value: "longxian_v3", Label: "龙仙", Description: "豪放可爱女"},
+		{Value: "longling_v3", Label: "龙铃", Description: "稚气呆板女"},
+		{Value: "longshanshan_v3", Label: "龙闪闪", Description: "戏剧化童声"},
+		{Value: "longniuniu_v3", Label: "龙牛牛", Description: "阳光男童声"},
+		{Value: "longjiaxin_v3", Label: "龙嘉欣", Description: "优雅粤语女"},
+		{Value: "longjiayi_v3", Label: "龙嘉怡", Description: "知性粤语女"},
+		{Value: "longanyue_v3", Label: "龙安粤", Description: "欢脱粤语男"},
+		{Value: "longlaotie_v3", Label: "龙老铁", Description: "东北直率男"},
+		{Value: "longshange_v3", Label: "龙陕哥", Description: "原味陕北男"},
+		{Value: "longanmin_v3", Label: "龙安闽", Description: "清纯萝莉女"},
+		{Value: "longfei_v3", Label: "龙飞", Description: "热血磁性男"},
+		{Value: "longyingxiao_v3", Label: "龙应笑", Description: "清甜推销女"},
+		{Value: "longyingxun_v3", Label: "龙应询", Description: "年轻青涩男"},
+		{Value: "longyingjing_v3", Label: "龙应静", Description: "低调冷静女"},
+		{Value: "longyingling_v3", Label: "龙应聆", Description: "温和共情女"},
+		{Value: "longyingtao_v3", Label: "龙应桃", Description: "温柔淡定女"},
+		{Value: "longxiaochun_v3", Label: "龙小淳", Description: "知性积极女"},
+		{Value: "longxiaoxia_v3", Label: "龙小夏", Description: "沉稳权威女"},
+		{Value: "longyumi_v3", Label: "YUMI", Description: "正经青年女"},
+		{Value: "longanyun_v3", Label: "龙安昀", Description: "居家暖男"},
+		{Value: "longanwen_v3", Label: "龙安温", Description: "优雅知性女"},
+		{Value: "longanli_v3", Label: "龙安莉", Description: "利落从容女"},
+		{Value: "longanlang_v3", Label: "龙安朗", Description: "清爽利落男"},
+		{Value: "longyingmu_v3", Label: "龙应沐", Description: "优雅知性女"},
+		{Value: "longantai_v3", Label: "龙安台", Description: "嗲甜台湾女"},
+		{Value: "longhua_v3", Label: "龙华", Description: "元气甜美女"},
+		{Value: "longcheng_v3", Label: "龙橙", Description: "智慧青年男"},
+		{Value: "longze_v3", Label: "龙泽", Description: "温暖元气男"},
+		{Value: "longzhe_v3", Label: "龙哲", Description: "呆板大暖男"},
+		{Value: "longyan_v3", Label: "龙颜", Description: "温暖春风女"},
+		{Value: "longxing_v3", Label: "龙星", Description: "温婉邻家女"},
+		{Value: "longtian_v3", Label: "龙天", Description: "磁性理智男"},
+		{Value: "longwan_v3", Label: "龙婉", Description: "细腻柔声女"},
+		{Value: "longqiang_v3", Label: "龙嫱", Description: "浪漫风情女"},
+		{Value: "longfeifei_v3", Label: "龙菲菲", Description: "甜美娇气女"},
+		{Value: "longhao_v3", Label: "龙浩", Description: "多情忧郁男"},
+		{Value: "longanrou_v3", Label: "龙安柔", Description: "温柔闺蜜女"},
+		{Value: "longhan_v3", Label: "龙寒", Description: "温暖痴情男"},
+		{Value: "longanzhi_v3", Label: "龙安智", Description: "睿智轻熟男"},
+		{Value: "longanling_v3", Label: "龙安灵", Description: "思维灵动女"},
+		{Value: "longanya_v3", Label: "龙安雅", Description: "高雅气质女"},
+		{Value: "longanqin_v3", Label: "龙安亲", Description: "亲和活泼女"},
+		{Value: "longmiao_v3", Label: "龙妙", Description: "抑扬顿挫女"},
+		{Value: "longsanshu_v3", Label: "龙三叔", Description: "沉稳质感男"},
+		{Value: "longyuan_v3", Label: "龙媛", Description: "温暖治愈女"},
+		{Value: "longyue_v3", Label: "龙悦", Description: "温暖磁性女"},
+		{Value: "longxiu_v3", Label: "龙修", Description: "博才说书男"},
+		{Value: "longnan_v3", Label: "龙楠", Description: "睿智青年男"},
+		{Value: "longwanjun_v3", Label: "龙婉君", Description: "细腻柔声女"},
+		{Value: "longyichen_v3", Label: "龙逸尘", Description: "洒脱活力男"},
+		{Value: "longlaobo_v3", Label: "龙老伯", Description: "沧桑岁月爷"},
+		{Value: "longlaoyi_v3", Label: "龙老姨", Description: "烟火从容阿姨"},
+		{Value: "longjiqi_v3", Label: "龙机器", Description: "呆萌机器人"},
+		{Value: "longhouge_v3", Label: "龙猴哥", Description: "经典猴哥"},
+		{Value: "longdaiyu_v3", Label: "龙黛玉", Description: "娇率才女音"},
+		{Value: "longanran_v3", Label: "龙安燃", Description: "活泼质感女"},
+		{Value: "longanxuan_v3", Label: "龙安宣", Description: "经典直播女"},
+		{Value: "longshuo_v3", Label: "龙硕", Description: "博才干练男"},
+		{Value: "longshu_v3", Label: "龙书", Description: "沉稳青年男"},
+		{Value: "loongbella_v3", Label: "Bella3.0", Description: "精准干练女"},
+	},
+
+	// 阿里云百炼 CosyVoice v1/v2 旧系统音色。
+	// 这些 ID 不能用于 cosyvoice-v3-flash。
 	"cosyvoice": {
 		{Value: "longxiaochun", Label: "龙小春", Description: "清纯甜美女声（默认推荐）"},
 		{Value: "longwan", Label: "龙婉", Description: "温婉知性女声"},
@@ -98,6 +170,9 @@ func normalizeModel(model string) string {
 		return ""
 	}
 	lower := strings.ToLower(model)
+	if strings.HasPrefix(lower, "cosyvoice-v3-flash") {
+		return "cosyvoice-v3-flash"
+	}
 	if strings.HasPrefix(lower, "cosyvoice") {
 		return "cosyvoice"
 	}

@@ -96,6 +96,31 @@ GOTOOLCHAIN=go1.24.11 go build -o xiaozhi_server ./cmd/server/
 
 项目根目录提供了 `.envrc` 和 `Makefile`，推荐使用 `direnv allow` 或直接执行 `source .envrc` 固定当前终端使用的 Go 版本。`make test`、`make test-discussion`、`make test-manager` 都会自动使用 Go 1.24.11 和国内代理。
 
+### 本地源码启动脚本
+
+如果你修改过源码，或不想使用官方 Release 一键包，可以使用：
+
+```bash
+./scripts/run_local.sh all
+```
+
+常用命令：
+
+```bash
+./scripts/run_local.sh manager   # 只启动 manager 后端
+./scripts/run_local.sh server    # 只启动主服务
+./scripts/run_local.sh all       # 依次启动 manager 和主服务
+./scripts/run_local.sh stop      # 停止两个服务
+./scripts/run_local.sh restart   # 重启两个服务
+./scripts/run_local.sh status    # 查看进程和端口状态
+./scripts/run_local.sh logs      # 查看日志
+./scripts/run_local.sh help      # 查看完整帮助
+```
+
+脚本会自动加载 `.envrc`，从 `config/config.yaml` 读取 manager token 并生成 `manager.local.json`，使用 SQLite 数据库 `data/xiaozhi.db`，然后分别编译并启动 manager 和主服务。生成的文件和日志位于 `bin/local/`、`run/local/`、`logs/`，均不提交到仓库。已有二进制时可用 `SKIP_BUILD=1 ./scripts/run_local.sh all` 跳过编译。
+
+注意：本地源码启动时仍需要 Opus、Opusfile、ONNX Runtime 等原生依赖；该脚本不会构建控制台前端。如果 `manager/backend/static/dist` 为空，则 Web 控制台页面不可用，但 manager HTTP API 仍可正常工作。另外，后台已保存的系统配置会覆盖 `config/config.yaml`，配置不一致时需要检查 manager 数据库中的系统配置。
+
 ---
 
 ## 📚 文档导航 | Docs

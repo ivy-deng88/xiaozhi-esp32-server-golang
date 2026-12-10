@@ -7,3 +7,13 @@ node_modules/
 config_shijingbo.json
 config_shijingbo.yaml
 .idea
+
+# 本地服务端配置，包含 API Key / Token，不提交到仓库
+/config/config.yaml
+/manager.local.json
+
+# 本地启动脚本生成的二进制、PID、日志和数据
+/bin/
+/run/
+/logs/
+/data/
