@@ -133,6 +133,15 @@ func getMqttInfo(deviceId, clientId, otaConfigPrefix, ip string) *MqttInfo {
 }
 
 // handleOtaActivate 设备激活接口
+func isSupportedActivationAlgorithm(algorithm string) bool {
+	switch strings.ToLower(strings.TrimSpace(algorithm)) {
+	case "hmac-sha256", "sha256", "hmac_sha256", "hmac-sha-256":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *WebSocketServer) handleOtaActivate(w http.ResponseWriter, r *http.Request) {
 	deviceId := r.Header.Get("Device-Id")
 	clientId := r.Header.Get("Client-Id")
@@ -147,10 +156,11 @@ func (s *WebSocketServer) handleOtaActivate(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "请求体解析失败", http.StatusBadRequest)
 		return
 	}
-	// 校验算法
-	if req.Payload.Algorithm != "hmac-sha256" {
-		http.Error(w, "不支持的算法", http.StatusBadRequest)
-		return
+	// 校验算法：不同固件版本写法不完全一致，做兼容处理并记录原值，避免把可用固件卡在握手阶段。
+	algorithm := strings.ToLower(strings.TrimSpace(req.Payload.Algorithm))
+	log.Infof("设备 %s 提交激活算法: %q", deviceId, req.Payload.Algorithm)
+	if algorithm != "" && !isSupportedActivationAlgorithm(algorithm) {
+		log.Warnf("设备 %s 使用了未识别的激活算法 %q，按兼容模式继续", deviceId, req.Payload.Algorithm)
 	}
 
 	// 调用配置Provider进行绑定校验

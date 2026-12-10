@@ -81,6 +81,8 @@ type ChatSession struct {
 	pendingSpeakerResult   *speaker.IdentifyResult
 	speakerResultReady     chan struct{} // 仅用于通知就绪，不传数据
 	turnSpeakerInterrupted atomic.Bool
+	// 本轮是否已经因为 ASR 文本触发过打断，避免重复取消新建的 LLM/TTS 上下文
+	turnAsrInterruptDone atomic.Bool
 
 	vadLoopStarted              bool
 	listenStartSeq              atomic.Uint64
@@ -256,20 +258,55 @@ func NewChatSession(clientState *ClientState, serverTransport *ServerTransport, 
 		}
 	}
 
-	// 设置 ASR 首次返回字符的回调
+	// 设置 ASR 文本更新回调（首次文本以及后续文本增长都会触发）
+	firstTextTraced := atomic.Bool{}
 	clientState.OnAsrFirstTextCallback = func(text string, isFinal bool) {
 		clientState.Asr.MarkTextReceived()
 		clientState.ClearAudioIdleTimeoutPending()
 		clientState.PauseAudioIdleWindow(time.Now())
-		log.Debugf("ASR首次返回字符: device=%s, text=%s, isFinal=%v", clientState.DeviceID, text, isFinal)
-		clientState.MarkAsrFirstText()
-		s.TraceAsrFirstText(clientState.Ctx, time.Now().UnixMilli())
-		if clientState.IsRealTime() && viper.GetInt("chat.realtime_mode") == 4 {
-			if s.isRealtimeMcpAudioGateActive() {
-				log.Debugf("设备 %s realtime媒体播放门控激活，跳过ASR首字打断: text=%s", clientState.DeviceID, text)
+		if firstTextTraced.CompareAndSwap(false, true) {
+			log.Debugf("ASR首次返回字符: device=%s, text=%s, isFinal=%v", clientState.DeviceID, text, isFinal)
+			clientState.MarkAsrFirstText()
+			s.TraceAsrFirstText(clientState.Ctx, time.Now().UnixMilli())
+		}
+		if clientState.IsRealTime() {
+			realtimeMode := viper.GetInt("chat.realtime_mode")
+			// mode 4：ASR 文本打断
+			// mode 5：VAD 语音起点打断 + ASR 文本打断（两者都只在有输出时触发）
+			if realtimeMode != 4 && realtimeMode != 5 {
 				return
 			}
-			s.StopAssistantOutputAfterAsrWithReason(true, "ChatSession.OnAsrFirstTextCallback realtime_mode=4")
+			// 本轮已经打断过一次就不再重复打断，避免反复取消新建的 LLM/TTS 上下文。
+			if s.turnAsrInterruptDone.Load() {
+				return
+			}
+			// 必须先排除 TTS 回声，否则尾音触发的短 ASR 会在最终文本被过滤前
+			// 就取消正在进行的 LLM/TTS。
+			if s.shouldDropTtsEcho(text) {
+				log.Infof("设备 %s ASR 文本疑似 TTS 回声，跳过打断: %q", clientState.DeviceID, strings.TrimSpace(text))
+				return
+			}
+			// 单字中间结果非常容易由 AEC 残留产生，不允许它打断正在播放的回答。
+			// final 的明确短指令仍然放行，例如“停”“拜拜”。
+			trimmedText := strings.TrimSpace(text)
+			runes := []rune(trimmedText)
+			if len(runes) == 1 && !isFinal && !s.checkExitWords(trimmedText) && trimmedText != "停" {
+				log.Debugf("设备 %s ASR 单字中间结果不触发打断: %q", clientState.DeviceID, trimmedText)
+				return
+			}
+			if s.isRealtimeMcpAudioGateActive() {
+				log.Debugf("设备 %s realtime媒体播放门控激活，跳过ASR文本打断: text=%s", clientState.DeviceID, text)
+				return
+			}
+			if !s.isAssistantOutputActive() {
+				log.Debugf("设备 %s 当前没有进行中的 LLM/TTS 输出，跳过ASR文本打断: text=%s", clientState.DeviceID, text)
+				return
+			}
+			if !s.turnAsrInterruptDone.CompareAndSwap(false, true) {
+				return
+			}
+			log.Infof("设备 %s ASR 文本触发打断: mode=%d text=%q", clientState.DeviceID, realtimeMode, trimmedText)
+			s.StopAssistantOutputAfterAsrWithReason(true, "ChatSession.OnAsrFirstTextCallback realtime ASR text interrupt")
 		}
 	}
 
@@ -796,6 +833,15 @@ func (s *ChatSession) HandleListenDetect(msg *ClientMessage) error {
 	// 这里不直接进入正式监听，而是先判断它应该触发欢迎语、静默忽略，还是延迟进入 LLM。
 	if msg.Text != "" {
 		text := removePunctuation(msg.Text)
+		if s.shouldDropTtsEcho(msg.Text) {
+			log.Infof("设备 %s detect 阶段丢弃疑似 TTS 回声: %q", msg.DeviceID, text)
+			return nil
+		}
+		if s.clientState != nil && s.clientState.GetTtsStart() && len([]rune(text)) == 1 &&
+			!s.checkExitWords(text) && text != "停" {
+			log.Infof("设备 %s detect 阶段忽略 TTS 播放中的单字结果: %q", msg.DeviceID, text)
+			return nil
+		}
 		enableGreeting := viper.GetBool("enable_greeting")
 		autoListenActive := isAutoListenActive(s.clientState)
 		// 对唤醒词的处理分三类：
@@ -899,10 +945,39 @@ func (s *ChatSession) HandleWelcome() {
 	}(ctx, greetingText)
 }
 
+var defaultExitWords = []string{
+	"再见",
+	"拜拜",
+	"拜拜啦",
+	"拜了",
+	"回见",
+	"退下吧",
+	"退出",
+	"退出对话",
+}
+
+func configuredExitWords() []string {
+	words := viper.GetStringSlice("chat.exit_words")
+	if len(words) == 0 {
+		words = viper.GetStringSlice("exit_words")
+	}
+	if len(words) == 0 {
+		return defaultExitWords
+	}
+	return words
+}
+
 func (a *ChatSession) checkExitWords(text string) bool {
-	exitWords := []string{"再见", "退下吧", "退出", "退出对话"}
-	for _, word := range exitWords {
-		if strings.Contains(text, word) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	for _, word := range configuredExitWords() {
+		word = strings.TrimSpace(word)
+		if word == "" {
+			continue
+		}
+		if strings.Contains(trimmed, word) {
 			return true
 		}
 	}
@@ -1461,6 +1536,88 @@ func (s *ChatSession) OnListenStart(startSeq uint64, shouldStartAudioIdleWindow 
 	return nil
 }
 
+func (s *ChatSession) ClearTtsEchoGuardAfterAcceptedUserInput() {
+	if s == nil || s.clientState == nil {
+		return
+	}
+	if s.clientState.IsTtsEchoGuardActive() {
+		s.clientState.ClearTtsEchoGuard()
+	}
+}
+
+func (s *ChatSession) isCommonShortUserCommand(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	if isConfiguredWakeupWord(trimmed) || s.checkExitWords(trimmed) {
+		return true
+	}
+	normalized := normalizeEchoText(trimmed)
+	for _, phrase := range []string{
+		"停", "停下", "停一下", "停止", "别说了", "不要说了", "等一下", "等一等", "稍等",
+		"继续", "换一个", "换个", "讲别的", "不要", "算了", "好的", "好", "可以", "不行", "行", "谢谢",
+	} {
+		if normalized == phrase {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *ChatSession) shouldDropTtsEcho(text string) bool {
+	if s == nil || s.clientState == nil || strings.TrimSpace(text) == "" {
+		return false
+	}
+	if isConfiguredWakeupWord(text) {
+		return false
+	}
+	trimmed := strings.TrimSpace(text)
+	if !s.clientState.IsTtsEchoGuardActive() {
+		return false
+	}
+	normalized := normalizeEchoText(trimmed)
+	recentTexts := s.clientState.GetRecentTtsTexts()
+	// 1) 与刚播报的文本相似 → 一定是回声。
+	//    必须优先于短指令白名单：欢迎语“你好，我是小智…”的 AEC 残留最常被识别成
+	//    “好”，而“好”本身就在短指令白名单里，先做白名单判定会让回声直接变成用户输入。
+	for _, ttsText := range recentTexts {
+		if textLooksLikeTtsEcho(text, ttsText) {
+			log.Infof("设备 %s 丢弃疑似 TTS 回声: asr=%q tts=%q", s.clientState.DeviceID, trimmed, ttsText)
+			return true
+		}
+	}
+	// 2) 与播报内容无关的明确短指令（停/换一个/等一下…）始终放行，保证可打断。
+	if s.isCommonShortUserCommand(trimmed) {
+		return false
+	}
+	// 3) 与刚播报内容语种完全不符的文本（ASR 从残留里凑出来的 "You"/"That"）。
+	if looksLikeForeignResidue(trimmed, recentTexts) {
+		log.Infof("设备 %s 回声保护期内丢弃语种不符的残留文本: %q", s.clientState.DeviceID, trimmed)
+		return true
+	}
+	// 4) 带语气词前缀的残缺片段几乎总是 AEC 残留/TTS 尾音，保护期内一律丢弃。
+	if looksLikeEchoFiller(normalized) {
+		log.Infof("设备 %s 回声保护期内丢弃语气词片段: %q", s.clientState.DeviceID, trimmed)
+		return true
+	}
+	// 5) 三个字以内的片段在保护期内一律丢弃。
+	//    真实的短指令已经在第 2 步白名单放行（停/好/换一个/等一下…），
+	//    走到这里说明它既不像刚播报的内容、也不是已知指令，
+	//    绝大多数是 AEC 残留被 ASR 硬凑出来的几个字（日志实测出现过“虽。”“You”）。
+	if len([]rune(normalized)) <= 3 {
+		log.Infof("设备 %s 回声保护期内丢弃短 ASR 片段: %q", s.clientState.DeviceID, trimmed)
+		return true
+	}
+	log.Debugf(
+		"设备 %s 回声保护期内保留 ASR: asr=%q recent_texts=%d",
+		s.clientState.DeviceID,
+		trimmed,
+		len(recentTexts),
+	)
+	return false
+}
+
 // startChat 开始对话
 func (s *ChatSession) AddAsrResultToQueue(text string, speakerResult *speaker.IdentifyResult) error {
 	return s.AddAsrResultToQueueWithOptions(text, speakerResult, llmResponseChannelOptions{})
@@ -1468,6 +1625,12 @@ func (s *ChatSession) AddAsrResultToQueue(text string, speakerResult *speaker.Id
 
 func (s *ChatSession) AddAsrResultToQueueWithOptions(text string, speakerResult *speaker.IdentifyResult, options llmResponseChannelOptions) error {
 	log.Debugf("AddAsrResultToQueue text: %s", text)
+	if !options.discussionTurn && s.shouldDropTtsEcho(text) {
+		return nil
+	}
+	if s.clientState != nil && s.clientState.IsTtsEchoGuardActive() {
+		s.clientState.ClearTtsEchoGuard()
+	}
 	if speakerResult != nil && speakerResult.Identified {
 		log.Debugf("AddAsrResultToQueue speaker: %s (confidence: %.2f)", speakerResult.SpeakerName, speakerResult.Confidence)
 	}
@@ -1877,6 +2040,33 @@ func (s *ChatSession) ResetTurnSpeakerInterrupted() {
 		return
 	}
 	s.turnSpeakerInterrupted.Store(false)
+	s.turnAsrInterruptDone.Store(false)
+}
+
+// isAssistantOutputActive 判断当前是否有进行中的 LLM/TTS 输出。
+// 用于 VAD/ASR 打断：没有输出时不需要打断，避免误取消无关上下文。
+func (s *ChatSession) isAssistantOutputActive() bool {
+	if s == nil || s.clientState == nil {
+		return false
+	}
+	if s.clientState.GetTtsStart() {
+		return true
+	}
+	switch s.clientState.GetStatus() {
+	case ClientStatusLLMStart, ClientStatusTTSStart:
+		return true
+	default:
+		return false
+	}
+}
+
+// MarkTurnAsrInterruptDone 标记本轮已经由 VAD 起点打断过，
+// 避免 ASR 文本回调再重复打断一次。
+func (s *ChatSession) MarkTurnAsrInterruptDone() {
+	if s == nil {
+		return
+	}
+	s.turnAsrInterruptDone.Store(true)
 }
 
 func (s *ChatSession) ShouldAllowSpeakerChat(speakerResult *speaker.IdentifyResult, speakerInterrupted bool) (bool, string) {

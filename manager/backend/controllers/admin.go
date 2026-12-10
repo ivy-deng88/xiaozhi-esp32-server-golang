@@ -1500,6 +1500,40 @@ func fillResultError(result gin.H, types []string, message string, keys ...strin
 	}
 }
 
+func parseStringList(value interface{}) []string {
+	switch items := value.(type) {
+	case []string:
+		return normalizeStringList(items)
+	case []interface{}:
+		values := make([]string, 0, len(items))
+		for _, item := range items {
+			if text, ok := item.(string); ok {
+				values = append(values, text)
+			}
+		}
+		return normalizeStringList(values)
+	default:
+		return nil
+	}
+}
+
+func normalizeStringList(values []string) []string {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
+}
+
 func logFailedConfigResults(kind string, results map[string]interface{}) {
 	for configID, raw := range results {
 		item, ok := raw.(map[string]interface{})
@@ -3560,10 +3594,15 @@ func (ac *AdminController) GetChatSettings(c *gin.Context) {
 			"login_captcha_enabled": true,
 		},
 		"chat": gin.H{
-			"max_idle_duration":         30000,
-			"chat_max_silence_duration": 400,
-			"realtime_mode":             4,
-			"global_system_prompt":      "",
+			"max_idle_duration":             30000,
+			"chat_max_silence_duration":     400,
+			"realtime_mode":                 5,
+			"global_system_prompt":          "",
+			"exit_words":                    []string{"再见", "拜拜", "拜拜啦", "拜了", "回见", "退下吧", "退出", "退出对话"},
+			"tts_echo_guard_ms":             3000,
+			"tts_echo_tail_guard_ms":        3000,
+			"realtime_vad_interrupt_ms":     500,
+			"pre_asr_text_silence_duration": 1600,
 		},
 	}
 
@@ -3590,11 +3629,26 @@ func (ac *AdminController) GetChatSettings(c *gin.Context) {
 			if maxSilence, ok := chatData["chat_max_silence_duration"].(float64); ok && int64(maxSilence) >= 0 {
 				response["chat"].(gin.H)["chat_max_silence_duration"] = int64(maxSilence)
 			}
-			if realtimeMode, ok := chatData["realtime_mode"].(float64); ok && int(realtimeMode) >= 1 && int(realtimeMode) <= 4 {
+			if realtimeMode, ok := chatData["realtime_mode"].(float64); ok && int(realtimeMode) >= 1 && int(realtimeMode) <= 5 {
 				response["chat"].(gin.H)["realtime_mode"] = int(realtimeMode)
 			}
 			if globalPrompt, ok := chatData["global_system_prompt"].(string); ok {
 				response["chat"].(gin.H)["global_system_prompt"] = strings.TrimSpace(globalPrompt)
+			}
+			if exitWords := parseStringList(chatData["exit_words"]); len(exitWords) > 0 {
+				response["chat"].(gin.H)["exit_words"] = exitWords
+			}
+			if echoGuard, ok := chatData["tts_echo_guard_ms"].(float64); ok && int64(echoGuard) >= 0 {
+				response["chat"].(gin.H)["tts_echo_guard_ms"] = int64(echoGuard)
+			}
+			if tailGuard, ok := chatData["tts_echo_tail_guard_ms"].(float64); ok && int64(tailGuard) >= 0 {
+				response["chat"].(gin.H)["tts_echo_tail_guard_ms"] = int64(tailGuard)
+			}
+			if vadInterrupt, ok := chatData["realtime_vad_interrupt_ms"].(float64); ok && int64(vadInterrupt) > 0 {
+				response["chat"].(gin.H)["realtime_vad_interrupt_ms"] = int64(vadInterrupt)
+			}
+			if preAsrSilence, ok := chatData["pre_asr_text_silence_duration"].(float64); ok && int64(preAsrSilence) > 0 {
+				response["chat"].(gin.H)["pre_asr_text_silence_duration"] = int64(preAsrSilence)
 			}
 		}
 	}
@@ -3610,10 +3664,15 @@ func (ac *AdminController) UpdateChatSettings(c *gin.Context) {
 			LoginCaptchaEnabled *bool `json:"login_captcha_enabled"`
 		} `json:"auth"`
 		Chat struct {
-			MaxIdleDuration        int64  `json:"max_idle_duration"`
-			ChatMaxSilenceDuration int64  `json:"chat_max_silence_duration"`
-			RealtimeMode           int    `json:"realtime_mode"`
-			GlobalSystemPrompt     string `json:"global_system_prompt"`
+			MaxIdleDuration           int64    `json:"max_idle_duration"`
+			ChatMaxSilenceDuration    int64    `json:"chat_max_silence_duration"`
+			RealtimeMode              int      `json:"realtime_mode"`
+			GlobalSystemPrompt        string   `json:"global_system_prompt"`
+			ExitWords                 []string `json:"exit_words"`
+			TTSEchoGuardMS            int64    `json:"tts_echo_guard_ms"`
+			TTSEchoTailGuardMS        int64    `json:"tts_echo_tail_guard_ms"`
+			RealtimeVadInterruptMS    int64    `json:"realtime_vad_interrupt_ms"`
+			PreAsrTextSilenceDuration int64    `json:"pre_asr_text_silence_duration"`
 		} `json:"chat"`
 	}
 
@@ -3630,8 +3689,24 @@ func (ac *AdminController) UpdateChatSettings(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "chat.chat_max_silence_duration 不能小于 0"})
 		return
 	}
-	if req.Chat.RealtimeMode < 1 || req.Chat.RealtimeMode > 4 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "chat.realtime_mode 必须在 1-4 之间"})
+	if req.Chat.RealtimeMode < 1 || req.Chat.RealtimeMode > 5 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "chat.realtime_mode 必须在 1-5 之间"})
+		return
+	}
+	if req.Chat.TTSEchoGuardMS < 0 || req.Chat.TTSEchoGuardMS > 10000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "chat.tts_echo_guard_ms 必须在 0-10000 之间，0 表示关闭"})
+		return
+	}
+	if req.Chat.TTSEchoTailGuardMS < 0 || req.Chat.TTSEchoTailGuardMS > 10000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "chat.tts_echo_tail_guard_ms 必须在 0-10000 之间，0 表示关闭"})
+		return
+	}
+	if req.Chat.RealtimeVadInterruptMS <= 0 || req.Chat.RealtimeVadInterruptMS > 5000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "chat.realtime_vad_interrupt_ms 必须在 1-5000 之间"})
+		return
+	}
+	if req.Chat.PreAsrTextSilenceDuration <= 0 || req.Chat.PreAsrTextSilenceDuration > 10000 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "chat.pre_asr_text_silence_duration 必须在 1-10000 之间"})
 		return
 	}
 	req.Chat.GlobalSystemPrompt = strings.TrimSpace(req.Chat.GlobalSystemPrompt)
@@ -3653,11 +3728,20 @@ func (ac *AdminController) UpdateChatSettings(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "auth 配置序列化失败"})
 		return
 	}
+	exitWords := normalizeStringList(req.Chat.ExitWords)
+	if len(exitWords) == 0 {
+		exitWords = []string{"再见", "拜拜", "拜拜啦", "拜了", "回见", "退下吧", "退出", "退出对话"}
+	}
 	chatJSON, err := json.Marshal(map[string]interface{}{
-		"max_idle_duration":         req.Chat.MaxIdleDuration,
-		"chat_max_silence_duration": req.Chat.ChatMaxSilenceDuration,
-		"realtime_mode":             req.Chat.RealtimeMode,
-		"global_system_prompt":      req.Chat.GlobalSystemPrompt,
+		"max_idle_duration":             req.Chat.MaxIdleDuration,
+		"chat_max_silence_duration":     req.Chat.ChatMaxSilenceDuration,
+		"realtime_mode":                 req.Chat.RealtimeMode,
+		"global_system_prompt":          req.Chat.GlobalSystemPrompt,
+		"exit_words":                    exitWords,
+		"tts_echo_guard_ms":             req.Chat.TTSEchoGuardMS,
+		"tts_echo_tail_guard_ms":        req.Chat.TTSEchoTailGuardMS,
+		"realtime_vad_interrupt_ms":     req.Chat.RealtimeVadInterruptMS,
+		"pre_asr_text_silence_duration": req.Chat.PreAsrTextSilenceDuration,
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "chat 配置序列化失败"})
@@ -3734,10 +3818,15 @@ func (ac *AdminController) UpdateChatSettings(c *gin.Context) {
 				"login_captcha_enabled": loginCaptchaEnabled,
 			},
 			"chat": gin.H{
-				"max_idle_duration":         req.Chat.MaxIdleDuration,
-				"chat_max_silence_duration": req.Chat.ChatMaxSilenceDuration,
-				"realtime_mode":             req.Chat.RealtimeMode,
-				"global_system_prompt":      req.Chat.GlobalSystemPrompt,
+				"max_idle_duration":             req.Chat.MaxIdleDuration,
+				"chat_max_silence_duration":     req.Chat.ChatMaxSilenceDuration,
+				"realtime_mode":                 req.Chat.RealtimeMode,
+				"global_system_prompt":          req.Chat.GlobalSystemPrompt,
+				"exit_words":                    exitWords,
+				"tts_echo_guard_ms":             req.Chat.TTSEchoGuardMS,
+				"tts_echo_tail_guard_ms":        req.Chat.TTSEchoTailGuardMS,
+				"realtime_vad_interrupt_ms":     req.Chat.RealtimeVadInterruptMS,
+				"pre_asr_text_silence_duration": req.Chat.PreAsrTextSilenceDuration,
 			},
 		},
 	})

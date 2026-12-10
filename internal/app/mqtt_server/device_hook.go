@@ -10,6 +10,8 @@ import (
 
 	client "xiaozhi-esp32-server-golang/internal/data/msg"
 	log "xiaozhi-esp32-server-golang/logger"
+
+	"github.com/spf13/viper"
 )
 
 // DeviceHook 设备权限与自动订阅钩子
@@ -195,7 +197,11 @@ func isAdminUser(cl *mqttServer.Client) bool {
 	if cl == nil {
 		return false
 	}
-	return string(cl.Properties.Username) == configuredAdminUsername()
+	if string(cl.Properties.Username) == configuredAdminUsername() {
+		return true
+	}
+	serverClientID := strings.TrimSpace(viper.GetString("mqtt.client_id"))
+	return serverClientID != "" && cl.ID == serverClientID
 }
 
 // 解析 clientId，获取 mac 地址

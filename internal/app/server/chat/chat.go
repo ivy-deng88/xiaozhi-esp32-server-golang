@@ -303,6 +303,54 @@ func applyOutputAudioFormatForTTS(clientState *ClientState) {
 		clientState.OutputAudioFormat.SampleRate = 24000
 		clientState.OutputAudioFormat.FrameDuration = 20
 	}
+	if clientState.HelloSupports24kOutput && clientState.OutputAudioFormat.SampleRate < 24000 {
+		clientState.OutputAudioFormat.SampleRate = 24000
+	}
+}
+
+func deviceSupports24kOutput(msg *ClientMessage) bool {
+	if msg == nil {
+		return false
+	}
+	// 调试开关：强制按客户端 hello 声明的 16kHz 下发，与小智官方服务端保持一致。
+	// 设备端回声消除的软件参考信号是按输出采样率重采样到麦克风采样率的，
+	// 排查 AEC 残留时可以先用这个开关排除“下行采样率不同”这一变量。
+	if viper.GetBool("chat.force_16k_tts_output") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(msg.Mode), "realtime") {
+		return true
+	}
+	if msg.Features != nil {
+		for _, feature := range []string{"aec", "server_aec", "realtime", "full_duplex", "duplex", "udp_probe"} {
+			if enabled, ok := msg.Features[feature]; ok && enabled {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func applyOutputAudioFormatForHello(clientState *ClientState, msg *ClientMessage) {
+	clientState.HelloSupports24kOutput = deviceSupports24kOutput(msg)
+	applyOutputAudioFormatForTTS(clientState)
+	inputRate := 0
+	var features map[string]bool
+	if msg != nil {
+		features = msg.Features
+		if msg.AudioParams != nil {
+			inputRate = msg.AudioParams.SampleRate
+		}
+	}
+	log.Infof(
+		"设备 %s hello 音频协商: features=%v input_sample_rate=%d supports_24k=%v output_sample_rate=%d frame_duration=%d",
+		clientState.DeviceID,
+		features,
+		inputRate,
+		clientState.HelloSupports24kOutput,
+		clientState.OutputAudioFormat.SampleRate,
+		clientState.OutputAudioFormat.FrameDuration,
+	)
 }
 
 func (c *ChatManager) ReloadDeviceConfig(ctx context.Context) error {
@@ -500,6 +548,7 @@ func (c *ChatManager) HandleHelloMessage(msg *ClientMessage) error {
 		c.resetOpenClawModeOnHello(clientState.AgentID)
 	}
 
+	applyOutputAudioFormatForHello(clientState, msg)
 	if isFirstHello || requiresFreshHello {
 		preferredSessionID := ""
 		if isFirstHello {

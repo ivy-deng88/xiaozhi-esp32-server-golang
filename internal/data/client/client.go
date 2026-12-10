@@ -120,8 +120,13 @@ type ClientState struct {
 	//prompt, 系统提示词
 	SystemPrompt string
 
-	InputAudioFormat  AudioFormat //输入音频格式
-	OutputAudioFormat AudioFormat //输出音频格式
+	InputAudioFormat       AudioFormat //输入音频格式
+	OutputAudioFormat      AudioFormat //输出音频格式
+	HelloSupports24kOutput bool        //设备 hello 声明了 AEC/全双工等 24kHz 下行能力
+
+	ttsEchoMu         sync.RWMutex
+	RecentTtsTexts    []string  //最近播放的 TTS 文本，用于识别回声误识别
+	TtsEchoGuardUntil time.Time //TTS 结束后的 ASR 保护窗口截止时间
 
 	// opus接收的音频数据缓冲区
 	OpusAudioBuffer chan []byte
@@ -327,8 +332,74 @@ func (c *ClientState) SetTtsStart(isStart bool) {
 	c.IsTtsStart = isStart
 }
 
+// DrainOpusAudioBuffer 丢弃上行 opus 缓冲中尚未被 VAD 消费的帧。
+// 只在重建 ASR 流时调用：上一轮残留的音频（含 TTS 回声）不应进入新一轮识别。
+func (c *ClientState) DrainOpusAudioBuffer() int {
+	if c == nil || c.OpusAudioBuffer == nil {
+		return 0
+	}
+	drained := 0
+	for {
+		select {
+		case _, ok := <-c.OpusAudioBuffer:
+			if !ok {
+				return drained
+			}
+			drained++
+		default:
+			return drained
+		}
+	}
+}
+
 func (c *ClientState) GetTtsStart() bool {
 	return c.IsTtsStart
+}
+
+func (c *ClientState) AddRecentTtsText(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	c.ttsEchoMu.Lock()
+	defer c.ttsEchoMu.Unlock()
+	c.RecentTtsTexts = append(c.RecentTtsTexts, text)
+	if len(c.RecentTtsTexts) > 12 {
+		c.RecentTtsTexts = append([]string(nil), c.RecentTtsTexts[len(c.RecentTtsTexts)-12:]...)
+	}
+}
+
+func (c *ClientState) GetRecentTtsTexts() []string {
+	c.ttsEchoMu.RLock()
+	defer c.ttsEchoMu.RUnlock()
+	return append([]string(nil), c.RecentTtsTexts...)
+}
+
+func (c *ClientState) ArmTtsEchoGuard(duration time.Duration) {
+	if duration <= 0 {
+		return
+	}
+	c.ttsEchoMu.Lock()
+	defer c.ttsEchoMu.Unlock()
+	c.TtsEchoGuardUntil = time.Now().Add(duration)
+}
+
+func (c *ClientState) ClearTtsEchoGuard() {
+	c.ttsEchoMu.Lock()
+	defer c.ttsEchoMu.Unlock()
+	c.TtsEchoGuardUntil = time.Time{}
+}
+
+func (c *ClientState) ClearRecentTtsTexts() {
+	c.ttsEchoMu.Lock()
+	defer c.ttsEchoMu.Unlock()
+	c.RecentTtsTexts = nil
+}
+
+func (c *ClientState) IsTtsEchoGuardActive() bool {
+	c.ttsEchoMu.RLock()
+	defer c.ttsEchoMu.RUnlock()
+	return time.Now().Before(c.TtsEchoGuardUntil)
 }
 
 func (c *ClientState) GetMaxIdleDuration() int64 {
@@ -606,6 +677,8 @@ func (c *ClientState) Destroy() {
 
 	c.SessionCtx.ResetWithReason("ClientState.Destroy: session_ctx")
 	c.AfterAsrSessionCtx.ResetWithReason("ClientState.Destroy: after_asr_ctx")
+	c.ClearTtsEchoGuard()
+	c.ClearRecentTtsTexts()
 
 	c.Statistic.Reset()
 	c.SetStatus(ClientStatusInit)
@@ -673,6 +746,10 @@ func (state *ClientState) OnVoiceSilence() {
 	state.Asr.StopWithReason("ClientState.OnVoiceSilence") //停止asr并获取结果，进行llm
 	//释放vad
 	state.Vad.Reset() //释放vad实例
+	// 必须同时复位“已检测到语音”状态，只保留 VoiceStop 门控。
+	// 否则下一轮开始时 clientHaveVoice 仍为 true，VAD 会失去门控作用，
+	// 静音帧和 TTS 回声会持续送进 ASR。
+	state.VoiceStatus.ResetVoiceDetected()
 
 	state.SetStatus(ClientStatusListenStop)
 	state.SetListenPhase(ListenPhaseIdle)

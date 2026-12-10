@@ -113,6 +113,27 @@ func (s *ServerTransport) SendTtsStop() error {
 	// 一轮对话播报结束后，回到可触发下一轮对话的状态。
 	s.clientState.SetStatus(ClientStatusListenStop)
 	s.clientState.SetTtsStart(false)
+	recentTexts := s.clientState.GetRecentTtsTexts()
+	// 播报停止后只需要覆盖扬声器尾音（设备侧同时会硬静音上行约 800ms），
+	// 窗口过长会吞掉用户紧接着说的短指令。
+	guardDuration := configuredTtsEchoTailGuard()
+	if len(recentTexts) > 0 && guardDuration > 0 {
+		s.clientState.ArmTtsEchoGuard(guardDuration)
+		log.Infof(
+			"设备 %s TTS 回声保护已开启: duration=%s recent_texts=%d last_text=%q",
+			s.clientState.DeviceID,
+			guardDuration,
+			len(recentTexts),
+			recentTexts[len(recentTexts)-1],
+		)
+	} else {
+		log.Debugf(
+			"设备 %s TTS 回声保护未开启: duration=%s recent_texts=%d",
+			s.clientState.DeviceID,
+			guardDuration,
+			len(recentTexts),
+		)
+	}
 	return nil
 }
 
@@ -250,6 +271,13 @@ func (s *ServerTransport) SendAsrResult(text string) error {
 }
 
 func (s *ServerTransport) SendSentenceStart(text string) error {
+	if s != nil && s.clientState != nil && strings.TrimSpace(text) != "" {
+		s.clientState.AddRecentTtsText(text)
+		// TTS 已经开始播放，回声保护应从句子开始时生效，而不是等 TTS stop。
+		if guard := configuredTtsEchoGuard(); guard > 0 {
+			s.clientState.ArmTtsEchoGuard(guard)
+		}
+	}
 	response := ServerMessage{
 		Type:      ServerMessageTypeTts,
 		State:     MessageStateSentenceStart,
@@ -292,6 +320,15 @@ func (s *ServerTransport) SendCmd(cmdBytes []byte) error {
 }
 
 func (s *ServerTransport) SendAudio(audio []byte) error {
+	// Keep the echo guard alive for the whole TTS playback. A sentence can take
+	// several seconds before its first audio frame, and the guard opened at
+	// sentence_start may otherwise expire before the echo arrives.
+	if s != nil && s.clientState != nil && s.clientState.GetTtsStart() &&
+		len(s.clientState.GetRecentTtsTexts()) > 0 {
+		if guard := configuredTtsEchoGuard(); guard > 0 {
+			s.clientState.ArmTtsEchoGuard(guard)
+		}
+	}
 	return s.transport.SendAudio(audio)
 }
 

@@ -55,7 +55,7 @@ func TestRetireAsrResult_NonRetryableErrorReturnsError(t *testing.T) {
 	}
 }
 
-func TestRetireAsrResult_NonFinalResultsOnlyTriggerFirstTextOnce(t *testing.T) {
+func TestRetireAsrResult_TextUpdatesTriggerCallback(t *testing.T) {
 	var firstTexts []string
 	a := &Asr{
 		AsrResultChannel: make(chan asr_types.StreamingResult, 4),
@@ -80,8 +80,16 @@ func TestRetireAsrResult_NonFinalResultsOnlyTriggerFirstTextOnce(t *testing.T) {
 	if result.Text != "你在干啥呢？" {
 		t.Fatalf("expected final text %q, got %q", "你在干啥呢？", result.Text)
 	}
-	if len(firstTexts) != 1 || firstTexts[0] != "你在" {
-		t.Fatalf("unexpected first text callbacks: %v", firstTexts)
+	// 文本每发生一次变化都要回调：回声/杂音常常先消耗掉“首字”，
+	// 如果只回调一次，用户后续真正插话时就没有任何打断信号。
+	expected := []string{"你在", "你在干啥呢", "你在干啥呢？"}
+	if len(firstTexts) != len(expected) {
+		t.Fatalf("unexpected text callbacks: %v, want %v", firstTexts, expected)
+	}
+	for i := range expected {
+		if firstTexts[i] != expected[i] {
+			t.Fatalf("unexpected text callbacks: %v, want %v", firstTexts, expected)
+		}
 	}
 }
 
@@ -139,7 +147,13 @@ func TestRetireAsrResult_Funasr2PassOnlineMarkedFinalStillWaitsForOfflineFinal(t
 	if result.Text != "你在干啥呢。" {
 		t.Fatalf("expected final text %q, got %q", "你在干啥呢。", result.Text)
 	}
-	if len(firstTexts) != 1 || firstTexts[0] != "你在" {
-		t.Fatalf("unexpected first text callbacks: %v", firstTexts)
+	expected := []string{"你在", "你在干啥呢。"}
+	if len(firstTexts) != len(expected) {
+		t.Fatalf("unexpected text callbacks: %v, want %v", firstTexts, expected)
+	}
+	for i := range expected {
+		if firstTexts[i] != expected[i] {
+			t.Fatalf("unexpected text callbacks: %v, want %v", firstTexts, expected)
+		}
 	}
 }

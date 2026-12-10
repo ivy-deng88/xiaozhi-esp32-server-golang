@@ -57,8 +57,10 @@ func (a *Asr) RetireAsrResult(ctx context.Context) (asr_types.StreamingResult, b
 
 	log.Log().Debugf("asr type: %s, mode: %s", a.AsrType, a.Mode)
 
-	// 使用局部变量跟踪是否已发送首次字符事件
-	firstTextSent := false
+	// 使用局部变量跟踪已通知过的文本。
+	// 注意：不能只回调一次。回声/杂音常常先于真实用户语音出现并消耗掉“首字”回调，
+	// 之后用户真正插话时就没有任何打断信号了，因此这里在文本发生变化时都回调。
+	lastNotifiedText := ""
 	var emptyResult asr_types.StreamingResult
 
 	for {
@@ -79,10 +81,11 @@ func (a *Asr) RetireAsrResult(ctx context.Context) (asr_types.StreamingResult, b
 					return emptyResult, false, result.Error
 				}
 
-				// 检测首次返回字符（文本不为空且未发送过）
-				if result.Text != "" && !firstTextSent && a.ClientState != nil && a.ClientState.OnAsrFirstTextCallback != nil {
-					firstTextSent = true
-					// 调用回调函数通知首次字符
+				// 文本首次出现或继续增长时通知上层（用于 realtime 打断判定）
+				if result.Text != "" && result.Text != lastNotifiedText &&
+					a.ClientState != nil && a.ClientState.OnAsrFirstTextCallback != nil {
+					lastNotifiedText = result.Text
+					// 调用回调函数通知文本更新
 					a.ClientState.OnAsrFirstTextCallback(result.Text, result.IsFinal)
 				}
 

@@ -322,7 +322,15 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 					state.Vad.AddVoiceDuration(int64(frameDurationMs))
 
 					continuousVoiceDuration := state.Vad.GetVoiceContinuousDuration()
-					if state.IsRealTime() && viper.GetInt("chat.realtime_mode") == 1 && continuousVoiceDuration > 360 {
+					realtimeMode := viper.GetInt("chat.realtime_mode")
+					// 只有 mode 1 保留“纯 VAD 连续语音打断”。
+					// mode 5 刻意不做 VAD 打断：设备端 AEC 残留会让服务端 VAD 在
+					// 播报期间持续判为有声（日志里播放中 rms 12000~14400、vad=1），
+					// 按 VAD 打断会把正常播报切成半句（实测欢迎语 1.46s 就被中断）。
+					// mode 5 只按通过回声过滤的 ASR 文本打断，见 OnAsrFirstTextCallback。
+					if state.IsRealTime() && realtimeMode == 1 &&
+						continuousVoiceDuration > configuredRealtimeVadInterruptMS() {
+
 						// 只有在未触发过的情况下才执行，确保只执行一次
 						if !hasTriggeredCancel {
 							if a.session != nil && a.session.isDiscussionActive() {
@@ -333,16 +341,22 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 								hasTriggeredCancel = true
 							} else {
 								//realtime模式下, 如果此时有正在进行的llm和tts则取消掉
-								log.Debugf("realtime模式vad打断下 && 语音时长超过%d ms 如果此时有正在进行的llm和tts则取消掉", continuousVoiceDuration)
+								log.Infof(
+									"realtime模式vad打断: device=%s mode=%d 连续语音=%dms，停止当前 LLM/TTS 输出",
+									state.DeviceID, realtimeMode, continuousVoiceDuration,
+								)
 								if a.session != nil {
-									a.session.StopAssistantOutputAfterAsrWithReason(true, "ASRManager.ProcessVadAudio realtime_mode=1 VAD interrupt")
+									a.session.MarkTurnAsrInterruptDone()
+									a.session.StopAssistantOutputAfterAsrWithReason(true, "ASRManager.ProcessVadAudio realtime VAD interrupt")
 								} else {
-									state.AfterAsrSessionCtx.CancelWithReason("ASRManager.ProcessVadAudio: realtime_mode=1 VAD interrupt")
+									state.AfterAsrSessionCtx.CancelWithReason("ASRManager.ProcessVadAudio: realtime VAD interrupt")
 								}
+
 								hasTriggeredCancel = true // 标记为已触发
 							}
 						}
 					}
+
 				} else {
 					state.Vad.AddIdleDuration(int64(frameDurationMs))
 					state.Vad.ResetVoiceContinuousDuration()
@@ -495,18 +509,40 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 							continue
 						}
 
-						if !hasLoggedFirstTextExtendedWait {
-							log.Debugf(
-								"realtime模式静音超时且仍未收到ASR文本，继续保持当前ASR流并转发音频: status=%s, idle=%dms, pre_text_timeout=%dms, voice_duration=%dms, voice_duration_in_session=%dms, history_audio_samples=%d",
-								state.Status,
-								idleDuration,
-								preTextSilenceDuration,
-								state.Vad.GetVoiceDuration(),
-								voiceDurationInSession,
-								state.Asr.GetHistoryAudioLen(),
-							)
-							hasLoggedFirstTextExtendedWait = true
+						// 静音已经超过 pre_text_timeout 且 ASR 一个字都没吐出来：
+						// 这段语音基本都是 AEC 残留/TTS 回声。不能继续把上行音频
+						// 无限塞进同一个 ASR 流（TTS 播放期间 idle watchdog 被禁用，
+						// 曾经观测到单条流累积 11s 以上的回声音频），否则回声会被识别成
+						// 用户输入，并且真实的插话会被这段回声拖慢甚至无法打断。
+						// 这里主动收口当前 ASR 流，由 ASR 循环重启一条干净的流。
+						if !state.Asr.HasOpenAudioInput() {
+							if !hasLoggedFirstTextExtendedWait {
+								log.Debugf(
+									"realtime模式静音超时且无活动ASR流，保持等待: status=%s, idle=%dms, pre_text_timeout=%dms",
+									state.Status,
+									idleDuration,
+									preTextSilenceDuration,
+								)
+								hasLoggedFirstTextExtendedWait = true
+							}
+							continue
 						}
+
+						log.Infof(
+							"realtime模式静音超时且未收到ASR文本，收口当前ASR流避免回声累积: device=%s status=%s idle=%dms pre_text_timeout=%dms voice_duration_in_session=%dms history_audio_samples=%d",
+							state.DeviceID,
+							state.Status,
+							idleDuration,
+							preTextSilenceDuration,
+							voiceDurationInSession,
+							state.Asr.GetHistoryAudioLen(),
+						)
+						hasLoggedFirstTextExtendedWait = false
+						hasTriggeredCancel = false
+						speakerInterruptTriggered.Store(false)
+						lastSpeakerPeekDoneAt.Store(0)
+						speakerPeekAudioMs = 0
+						state.OnVoiceSilence()
 						continue
 					}
 
@@ -569,6 +605,10 @@ func (a *ASRManager) RestartAsrRecognition(ctx context.Context) error {
 	state.VoiceStatus.Reset()
 	state.AsrAudioBuffer.ClearAsrAudioData()
 	state.Asr.ClearHistoryAudio() // 清空历史音频缓存
+	// 丢弃上一轮残留在上行缓冲里的 opus 帧（含 TTS 回声），避免它们进入新一轮识别。
+	if drained := state.DrainOpusAudioBuffer(); drained > 0 {
+		log.Debugf("重启ASR前丢弃残留上行音频: device=%s frames=%d", state.DeviceID, drained)
+	}
 
 	// 检查是否已有资源，如果没有则获取
 	a.resourceMu.Lock()
@@ -874,6 +914,19 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 					}
 				}
 
+				// 回声文本不能作为用户消息展示，也不能发给设备：固件收到 stt 时
+				// 会在 realtime 模式下主动 AbortSpeaking，即使服务端随后丢弃文本，
+				// 当前播报也已经被打断了。
+				if a.session != nil && !a.session.isDiscussionActive() && a.session.shouldDropTtsEcho(text) {
+					log.Infof("设备 %s ASR final 疑似 TTS 回声，跳过消息保存和 STT 下发: %q", state.DeviceID, text)
+					state.Asr.ClearHistoryAudio()
+					continue
+				}
+
+				if a.session != nil {
+					a.session.ClearTtsEchoGuardAfterAcceptedUserInput()
+				}
+
 				// 创建用户消息，使用 hook 改写后的文本进入后续副作用链
 				userMsg := &schema.Message{
 					Role:    schema.User,
@@ -898,6 +951,7 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 				state.Asr.ClearHistoryAudio()
 
 				// 通过回调保存消息
+
 				if onMessageSave != nil {
 					onMessageSave(userMsg, messageID, audioData)
 				}
