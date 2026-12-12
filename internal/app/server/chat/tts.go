@@ -64,6 +64,8 @@ type TTSQueueItem struct {
 	metricCycle uint64
 	onStartFunc func()
 	onEndFunc   func(err error)
+	isStop      bool
+	stopReason  string
 }
 
 type ttsMetricState struct {
@@ -188,7 +190,10 @@ func (t *TTSManager) runSenderLoop(ctx context.Context) {
 	}()
 
 	frameDuration := time.Duration(t.clientState.OutputAudioFormat.FrameDuration) * time.Millisecond
-	cacheFrameCount := 120 / t.clientState.OutputAudioFormat.FrameDuration
+	// 下行音频要比播放位置提前这么多发给设备。原来是 120 ms（两帧），
+	// 网络或解码稍微抖一下设备就断流，听感是开头一段一卡一卡；
+	// 360 ms 仍在设备 1.2 s 的解码队列之内。
+	cacheFrameCount := 360 / t.clientState.OutputAudioFormat.FrameDuration
 	totalFrames := 0
 	currentSentenceFrames := 0
 	playbackTail := time.Time{}
@@ -821,7 +826,7 @@ func (t *TTSManager) sentenceControlDelay() time.Duration {
 	if frameDurationMs <= 0 {
 		return 0
 	}
-	cacheFrameCount := 120 / frameDurationMs
+	cacheFrameCount := 360 / frameDurationMs
 	return time.Duration(cacheFrameCount*frameDurationMs) * time.Millisecond
 }
 
@@ -1202,7 +1207,20 @@ func (t *TTSManager) EnqueueTtsStop(ctx context.Context) {
 func (t *TTSManager) EnqueueTtsStopWithReason(ctx context.Context, reason string) {
 	reason = normalizeTTSReason(reason)
 	log.Infof("enqueue tts stop: device=%s reason=%s generation=%d state={%s}", t.clientState.DeviceID, reason, t.currentAudioGeneration(), t.debugState())
-	t.enqueueSessionElem(ctx, t.currentAudioGeneration(), AudioQueueElem{Kind: AudioQueueKindTtsStop, DebugReason: reason})
+	// TtsStop must be ordered after every pending text item. Pushing it directly
+	// to sessionAudioQueue could overtake a text item that processTTSQueue is
+	// still synthesizing, which made the device enter listening and drop the
+	// last sentences of a long answer.
+	item := TTSQueueItem{
+		ctx:         ctx,
+		generation:  t.currentAudioGeneration(),
+		metricCycle: t.currentTtsMetricCycle(),
+		isStop:      true,
+		stopReason:  reason,
+	}
+	if err := t.pushTTSQueueItem(item); err != nil {
+		log.Errorf("enqueue tts stop failed: %v", err)
+	}
 }
 
 func (t *TTSManager) enqueueSessionElemWithError(ctx context.Context, generation uint64, elem AudioQueueElem) error {
@@ -1272,6 +1290,22 @@ func (t *TTSManager) processTTSQueue(ctx context.Context) {
 		if t.shouldDropTTSQueueItem(item) {
 			cancel()
 			t.dismissTTSQueueItem(item, context.Canceled)
+			continue
+		}
+
+		if item.isStop {
+			// The stop marker is only enqueued after all preceding text items in
+			// ttsQueue have been synthesized, so its audio elements are already in
+			// sessionAudioQueue and runSenderLoop will send them before the stop.
+			if !t.enqueueSessionElem(item.ctx, item.generation, AudioQueueElem{
+				Kind:        AudioQueueKindTtsStop,
+				DebugReason: item.stopReason,
+			}) {
+				t.dismissTTSQueueItem(item, context.Canceled)
+			} else {
+				t.finishTtsMetricItem(item.ctx, item.metricCycle, nil)
+			}
+			cancel()
 			continue
 		}
 
@@ -1485,6 +1519,7 @@ func (t *TTSManager) handleTextResponse(ctx context.Context, llmResponse llm_com
 }
 
 func (t *TTSManager) handleTextResponseWithHooks(ctx context.Context, llmResponse llm_common.LLMResponseStruct, isSync bool, onTTSItemEnqueued func() func(error), onTTSPlaybackStart func()) error {
+	llmResponse.Text = sanitizeTTSResponseText(llmResponse.Text)
 	hasText := strings.TrimSpace(llmResponse.Text) != ""
 	if !hasText && !llmResponse.IsEnd && !llmResponse.IsStart {
 		return nil
@@ -1509,6 +1544,8 @@ func (t *TTSManager) handleTextResponseWithHooks(ctx context.Context, llmRespons
 		}
 	}
 
+	// hook 也可能改回带工具调用标记的文本，送 TTS 前再清一次
+	llmResponse.Text = sanitizeTTSResponseText(llmResponse.Text)
 	// 重新检查 hasText，因为 hook 可能修改了文本
 	hasText = strings.TrimSpace(llmResponse.Text) != ""
 
@@ -2037,8 +2074,8 @@ func (t *TTSManager) sendAudioStream(ctx context.Context, audioChan <-chan []byt
 	totalFrames := 0 // 跟踪已发送的总帧数
 
 	isStatistic := true
-	//首次发送180ms音频, 根据outputAudioFormat.FrameDuration计算
-	cacheFrameCount := 120 / t.clientState.OutputAudioFormat.FrameDuration
+	//首次发送更长一段音频，根据outputAudioFormat.FrameDuration计算
+	cacheFrameCount := 360 / t.clientState.OutputAudioFormat.FrameDuration
 	/*if cacheFrameCount > 20 || cacheFrameCount < 3 {
 		cacheFrameCount = 5
 	}*/

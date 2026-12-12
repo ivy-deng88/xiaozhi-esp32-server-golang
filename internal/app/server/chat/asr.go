@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +29,28 @@ import (
 type ASRManagerOption func(*ASRManager)
 
 const maxFirstSpeechPreAudioMs = 200
+
+// energyInterruptThresholdMilli 是音量打断的归一化 RMS 门限 × 1000。
+// 存整数是因为 sync/atomic 没有 Float64，而 atomic.Value 每帧做类型断言比读锁还慢。
+// 门限本身只到 0..1 三位小数，1000 倍的精度完全够用。
+var energyInterruptThresholdMilli atomic.Int64
+
+// energyInterruptMinRunFrames 是音量超过门限所需的最少连续帧数。
+// 设备每 60ms 上行一帧，所以 4 帧 = 240ms，比 realtime_vad_interrupt_ms 的 500ms
+// 更短，实测足够让一个口语词（“停”约 250ms）通过，同时挡掉 1~2 帧的残差脉冲。
+const energyInterruptMinRunFrames = 4
+
+func init() {
+	energyInterruptThresholdMilli.Store(int64(configuredRealtimeEnergyInterruptRMS() * 1000))
+}
+
+func isRecoverableAsrStreamError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "request timeout") || strings.Contains(msg, "task failed: request timeout")
+}
 
 // AsrMessageSaveCallback 消息保存回调函数类型
 type AsrMessageSaveCallback func(userMsg *schema.Message, messageID string, audioData []float32)
@@ -123,6 +147,9 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 		speakerInterruptTriggered := atomic.Bool{}
 		speakerPeekInFlight := atomic.Bool{}
 		lastSpeakerPeekDoneAt := atomic.Int64{}
+		energyInterruptTriggered := atomic.Bool{}
+		energyOverGateRun := 0
+		var energyGateLogAt time.Time
 		var speakerPeekAudioMs int64
 		var speakerPeekRequestSeq uint64
 		const speakerPeekInterval = 200 * time.Millisecond
@@ -323,12 +350,68 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 
 					continuousVoiceDuration := state.Vad.GetVoiceContinuousDuration()
 					realtimeMode := viper.GetInt("chat.realtime_mode")
+					// 能量打断通道（realtime 全双工）。
+					//
+					// 为什么需要它：mode 5 的白名单打断必须等 ASR 吐出文本，实测
+					// 延迟 240~920ms，而且回声常把用户插话和播报内容连成一句
+					// （"算了，你还是不要说了"），白名单要么漏判要么被
+					// isStopOnlyInterrupt 当纯停止指令吞掉。官方服务端之所以能
+					// “随口就打断”，靠的是设备播报期间不上行 + 纯 VAD 判定；
+					// 全双工设备必须上行，纯 VAD 又会被残差污染
+					// （实测播放中 rms 12000~14400、vad=1），所以要叠加音量条件。
+					//
+					// 阈值标定（固件 2026-12-11 实测，设备 AEC 已修）：
+					// 播报残差 RMS 100~1460 → 归一化 0.003~0.045；
+					// 真人插话 RMS 11383 → 归一化约 0.35。取 0.10 居中。
+					//
+					// 这样任意一句话都能打断，不再依赖“停/等一下”这类词；
+					// 白名单继续保留，作为 ASR 迟到时的兜底路径。
+					// goodbye 播报期不响应音量打断：此时设备已在准备断连，
+					// 而 goodbye 的回声会被 ASR 识别成退出词反过来掐掉它自己。
+					if state.IsRealTime() && configuredInterruptOnVoiceEnergy() && !hasTriggeredCancel &&
+						!(a.session != nil && a.session.isSpeakingGoodbye()) {
+						gateMilli := energyInterruptThresholdMilli.Load()
+						rmsMilli := int64(math.Sqrt(pcmFrameRMS(pcmData)) * 1000)
+						if gateMilli > 0 && rmsMilli >= gateMilli {
+							energyOverGateRun++
+							if energyOverGateRun >= energyInterruptMinRunFrames {
+								if energyInterruptTriggered.CompareAndSwap(false, true) {
+									log.Infof(
+										"realtime模式音量打断: device=%s rms_milli=%d gate_milli=%d run=%d/%d 连续语音=%dms，停止当前 LLM/TTS 输出",
+										state.DeviceID, rmsMilli, gateMilli,
+										energyOverGateRun, energyInterruptMinRunFrames, continuousVoiceDuration,
+									)
+									if a.session != nil && a.session.isRealtimeMcpAudioGateActive() {
+										log.Debugf("设备 %s realtime媒体播放门控激活，跳过音量打断", state.DeviceID)
+									} else if a.session != nil {
+										a.session.MarkTurnAsrInterruptDone()
+										a.session.StopAssistantOutputAfterAsrWithReason(true, "ASRManager.ProcessVadAudio realtime voice energy interrupt")
+									} else {
+										state.AfterAsrSessionCtx.CancelWithReason("ASRManager.ProcessVadAudio realtime voice energy interrupt")
+									}
+								}
+							}
+						} else if rmsMilli > 0 {
+							// 低于门限即中断累计：残差是一阵阵的，真实说话的响度不会掉下去。
+							energyOverGateRun = 0
+						}
+						if energyGateLogAt.IsZero() || time.Since(energyGateLogAt) >= 5*time.Second {
+							energyGateLogAt = time.Now()
+							log.Debugf(
+								"设备 %s 音量打断观测: rms_milli=%d gate_milli=%d run=%d minrun=%d 连续语音=%dms",
+								state.DeviceID, rmsMilli, gateMilli,
+								energyOverGateRun, energyInterruptMinRunFrames, continuousVoiceDuration,
+							)
+						}
+					}
 					// 只有 mode 1 保留“纯 VAD 连续语音打断”。
 					// mode 5 刻意不做 VAD 打断：设备端 AEC 残留会让服务端 VAD 在
 					// 播报期间持续判为有声（日志里播放中 rms 12000~14400、vad=1），
 					// 按 VAD 打断会把正常播报切成半句（实测欢迎语 1.46s 就被中断）。
 					// mode 5 只按通过回声过滤的 ASR 文本打断，见 OnAsrFirstTextCallback。
+					// goodbye 播报期同样屏蔽：设备此时已在准备断连。
 					if state.IsRealTime() && realtimeMode == 1 &&
+						!(a.session != nil && a.session.isSpeakingGoodbye()) &&
 						continuousVoiceDuration > configuredRealtimeVadInterruptMS() {
 
 						// 只有在未触发过的情况下才执行，确保只执行一次
@@ -360,6 +443,9 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 				} else {
 					state.Vad.AddIdleDuration(int64(frameDurationMs))
 					state.Vad.ResetVoiceContinuousDuration()
+					// 静音帧不能让音量累计继续往上走，否则后面一句普通的话
+					// 会被上一次的累计拖过门限。
+					energyOverGateRun = 0
 
 					// 没有声音时，如果之前也没有语音，则重置累积的声音时长
 					// 如果之前有语音但本次没有，保留时长值，让后续逻辑判断是否应该重置
@@ -542,6 +628,9 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 						speakerInterruptTriggered.Store(false)
 						lastSpeakerPeekDoneAt.Store(0)
 						speakerPeekAudioMs = 0
+						// 一次说话收口后重新武装音量打断，否则只有第一轮能打断。
+						energyInterruptTriggered.Store(false)
+						energyOverGateRun = 0
 						state.OnVoiceSilence()
 						continue
 					}
@@ -561,6 +650,8 @@ func (a *ASRManager) ProcessVadAudio(ctx context.Context) {
 						speakerInterruptTriggered.Store(false)
 						lastSpeakerPeekDoneAt.Store(0)
 						speakerPeekAudioMs = 0
+						energyInterruptTriggered.Store(false)
+						energyOverGateRun = 0
 						state.OnVoiceSilence()
 						//state.VoiceStatus.Reset()
 						continue
@@ -698,6 +789,7 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 		const maxEmptyResultInWindow = 3
 		emptyResultWindowStart := time.Now()
 		emptyResultCount := 0
+		asrStreamTimeoutRestarts := 0
 
 		// 可恢复错误短时保护：避免上游持续返回实例失效时无限重连
 		const recoverableErrorProtectWindow = 10 * time.Second
@@ -744,6 +836,21 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 
 			result, isRetry, err := state.RetireAsrResult(ctx)
 			if err != nil {
+				if isRecoverableAsrStreamError(err) && ctx.Err() == nil && isAllowedToRestart() {
+					asrStreamTimeoutRestarts++
+					if asrStreamTimeoutRestarts <= 3 {
+						log.Warnf("ASR 请求超时，重启识别而不是关闭会话: device=%s err=%v", state.DeviceID, err)
+						a.releaseResource()
+						if restartErr := a.RestartAsrRecognition(ctx); restartErr == nil {
+							resumeAudioIdle()
+							continue
+						} else {
+							log.Errorf("ASR 请求超时后重启识别失败: %v", restartErr)
+						}
+					} else {
+						log.Errorf("ASR 请求超时连续发生 %d 次，关闭会话", asrStreamTimeoutRestarts)
+					}
+				}
 				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 					log.Debugf("处理asr结果失败，ASR已取消: %v", err)
 				} else {
@@ -831,6 +938,7 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 				emptyResultCount = 0
 				recoverableErrorWindowStart = time.Now()
 				recoverableErrorCount = 0
+				asrStreamTimeoutRestarts = 0
 
 				//如果是realtime模式下，需要停止 当前的llm和tts
 				if state.IsRealTime() && viper.GetInt("chat.realtime_mode") == 2 {

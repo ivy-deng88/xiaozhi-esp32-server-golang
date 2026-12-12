@@ -16,7 +16,14 @@ chat:
   speak_request_reuse_window_ms: 60000 # MQTT-UDP 主动播报链路复用窗口（毫秒）
   realtime_mode: 5 # 1: vad打断模式 2: asr打断模式 3: asr时识别到声纹时进行打断 4: asr出结果打断(兼容流式或离线) 5: asr文本打断(仅在有LLM/TTS输出时触发，严格排除回声，推荐)
   realtime_vad_interrupt_ms: 500   # 仅 mode 1 使用：VAD 判定“用户开始说话”并打断播报所需的连续语音时长（毫秒）
-  pre_asr_text_silence_duration: 1600 # realtime 模式未收到任何 ASR 文本时的最长等待静音时长（毫秒），超时后收口当前 ASR 流，避免 TTS 回声无限累积
+  # 音量打断开关：开启后 realtime 模式下任意一句足够响的话都能打断播报，
+  # 不再依赖“停/等一下”这类暂停词白名单。关掉则退回纯白名单打断。
+  interrupt_on_voice_energy: true
+  # 音量打断的 RMS 门限，单位是归一化幅度（float32 PCM，满量程 1.0）。
+  # 标定自 my-s3-diy 实测：播报回声残差 0.003~0.045，真人插话约 0.35，取 0.10 居中。
+  # 说话小声打断不了就调小（0.05），环境噪声大误打断就调大（0.20）。0 = 关闭该通道。
+  realtime_energy_interrupt_rms: 0.10
+  pre_asr_text_silence_duration: 600 # realtime 模式未收到任何 ASR 文本时的最长等待静音时长（毫秒），超时后收口当前 ASR 流，避免 TTS 回声无限累积
   # 退出词；后台“聊天设置”保存后会覆盖这里。任何一句命中即结束当前对话。
   exit_words: ["再见", "拜拜", "拜拜啦", "拜了", "回见", "退下吧", "退出", "退出对话"]
   # TTS 播放期间的回声保护窗口（毫秒）；窗口内与刚播放文本相似的 ASR 会被丢弃。0 表示关闭。

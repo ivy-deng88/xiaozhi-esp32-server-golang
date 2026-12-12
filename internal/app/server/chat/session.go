@@ -83,6 +83,16 @@ type ChatSession struct {
 	turnSpeakerInterrupted atomic.Bool
 	// 本轮是否已经因为 ASR 文本触发过打断，避免重复取消新建的 LLM/TTS 上下文
 	turnAsrInterruptDone atomic.Bool
+	// 最近一次由暂停词触发打断的时间。暂停词所在的那句话还会以 final 形式
+	// 再回来一次，紧跟着的这段尾音不能再开一轮回答。
+	lastInterruptAtMs atomic.Int64
+	// goodbye 播报期间置位。realtime 模式下设备播报时上行仍然开着， goodbye
+	// 的回声会被采回去并被 ASR 识别成一句完整的话；实测 2026-12-12，服务端
+	// 正在播“好的，再见！期待下次与您聊天～”时，ASR 从回声里识别出
+	// “好的，再见”，命中退出词白名单，反过来把自己的 goodbye 打断
+	// （日志：发送再见语失败: TTS 处理上下文已取消）。播放 goodbye 时设备
+	// 已经在准备断连，此时不响应任何打断。
+	speakingGoodbye atomic.Bool
 
 	vadLoopStarted              bool
 	listenStartSeq              atomic.Uint64
@@ -271,6 +281,11 @@ func NewChatSession(clientState *ClientState, serverTransport *ServerTransport, 
 		}
 		if clientState.IsRealTime() {
 			realtimeMode := viper.GetInt("chat.realtime_mode")
+			// goodbye 播报期不打断：设备此时已在准备断连，而播报回声会被
+			// ASR 识别成退出词反过来掐掉 goodbye（实测 2026-12-12）。
+			if s.isSpeakingGoodbye() {
+				return
+			}
 			// mode 4：ASR 文本打断
 			// mode 5：VAD 语音起点打断 + ASR 文本打断（两者都只在有输出时触发）
 			if realtimeMode != 4 && realtimeMode != 5 {
@@ -280,18 +295,22 @@ func NewChatSession(clientState *ClientState, serverTransport *ServerTransport, 
 			if s.turnAsrInterruptDone.Load() {
 				return
 			}
-			// 必须先排除 TTS 回声，否则尾音触发的短 ASR 会在最终文本被过滤前
-			// 就取消正在进行的 LLM/TTS。
-			if s.shouldDropTtsEcho(text) {
-				log.Infof("设备 %s ASR 文本疑似 TTS 回声，跳过打断: %q", clientState.DeviceID, strings.TrimSpace(text))
-				return
-			}
-			// 单字中间结果非常容易由 AEC 残留产生，不允许它打断正在播放的回答。
-			// final 的明确短指令仍然放行，例如“停”“拜拜”。
+			// 播报过程中只有明确的暂停/切换指令能打断。之前是“只要 ASR 识别出
+			// 一段不像播报内容的话就打断”，回声随机凑出来的片段（"掏钱这不行"、
+			// "您可能把玻璃的"）也会把故事切成半句；改成白名单后这类误打断不再存在。
+			// 这里不再先跑回声文本过滤：故事里常出现“停下来”，先做相似度判定会把
+			// 用户说的“停”直接当成回声丢掉。
 			trimmedText := strings.TrimSpace(text)
-			runes := []rune(trimmedText)
-			if len(runes) == 1 && !isFinal && !s.checkExitWords(trimmedText) && trimmedText != "停" {
-				log.Debugf("设备 %s ASR 单字中间结果不触发打断: %q", clientState.DeviceID, trimmedText)
+			// 上行里混着播报回声时，ASR 会把"机器人说过的话 + 用户插话"连成一句。
+			// 先剥掉开头的播报内容，再判断用户这部分是不是暂停指令。
+			spokenText := trimmedText
+			if recent := s.clientState.GetRecentTtsTexts(); len(recent) > 0 {
+				if stripped := stripKnownTtsPrefix(trimmedText, recent); stripped != "" {
+					spokenText = stripped
+				}
+			}
+			if !s.isInterruptPhrase(spokenText) {
+				log.Debugf("设备 %s ASR 文本不含暂停指令，跳过打断: %q", clientState.DeviceID, trimmedText)
 				return
 			}
 			if s.isRealtimeMcpAudioGateActive() {
@@ -306,6 +325,7 @@ func NewChatSession(clientState *ClientState, serverTransport *ServerTransport, 
 				return
 			}
 			log.Infof("设备 %s ASR 文本触发打断: mode=%d text=%q", clientState.DeviceID, realtimeMode, trimmedText)
+			s.markInterruptNow()
 			s.StopAssistantOutputAfterAsrWithReason(true, "ChatSession.OnAsrFirstTextCallback realtime ASR text interrupt")
 		}
 	}
@@ -1565,6 +1585,102 @@ func (s *ChatSession) isCommonShortUserCommand(text string) bool {
 	return false
 }
 
+// switchPhrases 是"换内容"类指令：它们既要打断当前播报，也要作为新一轮的
+// 用户输入继续处理，所以不能像"停/稍等"那样在打断后被丢掉。
+var switchPhrases = []string{"换一个", "换个", "讲别的"}
+
+// isStopOnlyInterrupt 判断这句话是否只是让机器人停下（停/稍等/别说了…），
+// 而不是要换一个话题。
+func (s *ChatSession) isStopOnlyInterrupt(text string) bool {
+	if !s.isInterruptPhrase(text) {
+		return false
+	}
+	normalized := normalizeEchoText(strings.TrimSpace(text))
+	for _, phrase := range switchPhrases {
+		if strings.Contains(normalized, phrase) {
+			return false
+		}
+	}
+	// 把暂停词和语气词剥掉，看还剩下多少内容。剩下的是真实请求
+	// （"等一下，你还是说回小红帽吧"）就必须继续处理，不能当成打断尾音吞掉；
+	// 只剩语气词（"哎，等一下"）才是纯停止指令。
+	remainder := normalized
+	for _, phrase := range interruptPhrases {
+		if len([]rune(phrase)) >= 2 {
+			remainder = strings.ReplaceAll(remainder, phrase, "")
+		}
+	}
+	remainder = strings.TrimSuffix(remainder, "停")
+	for _, filler := range []string{"哎", "哦", "嗯", "啊", "呀", "好的", "好", "那", "就", "先", "你"} {
+		remainder = strings.ReplaceAll(remainder, filler, "")
+	}
+	return len([]rune(remainder)) <= 2
+}
+
+func (s *ChatSession) markInterruptNow() {
+	if s == nil {
+		return
+	}
+	s.lastInterruptAtMs.Store(time.Now().UnixMilli())
+}
+
+func (s *ChatSession) interruptedWithin(d time.Duration) bool {
+	if s == nil {
+		return false
+	}
+	ts := s.lastInterruptAtMs.Load()
+	if ts == 0 {
+		return false
+	}
+	return time.Since(time.UnixMilli(ts)) <= d
+}
+
+// interruptPhrases 是播报过程中唯一允许打断播报的指令集合。
+// 靠“不像播报内容”来判断插话时，回声随机识别出的片段也会被当成用户输入；
+// 改成白名单后，误打断的来源就不存在了。
+var interruptPhrases = []string{
+	"停", "停下", "停一下", "停止", "暂停",
+	"别说了", "不要说了", "别讲了", "不要讲了",
+	"等一下", "等一等", "稍等",
+	"换一个", "换个", "讲别的", "算了",
+	"不要", "退出", "拜拜", "再见",
+}
+
+// isInterruptPhrase 判断文本里是否包含暂停指令。ASR 常把语气词一起识别出来
+// （"哎，等一下"），所以用包含匹配；但限制总长度，避免长句里偶然出现一个
+// "停"字就把播报切断。
+func (s *ChatSession) isInterruptPhrase(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	if isConfiguredWakeupWord(trimmed) || s.checkExitWords(trimmed) {
+		return true
+	}
+	normalized := normalizeEchoText(trimmed)
+	if normalized == "" {
+		return false
+	}
+	// 暂停词通常出现在最后：ASR 会把用户插话和播报回声连成一句
+	// （实测 "好的，小红帽。稍等一下"），按长度一刀切会把它整句丢掉，
+	// 所以先看结尾，只要最后几个字是暂停词就放行。
+	for _, phrase := range interruptPhrases {
+		if strings.HasSuffix(normalized, phrase) {
+			return true
+		}
+	}
+	// 多字暂停词在句中任意位置都算指令。用户常把暂停词和请求连在一起说
+	// （"哎，等一下，我想听三只小猪的故事"），如果只在结尾匹配，
+	// 这句话就会一直被判成普通请求，要等到下一句才触发打断。
+	// 单字"停"仍然只认结尾，否则"停车""停靠"这类正常词也会触发。
+	for _, phrase := range interruptPhrases {
+		if len([]rune(phrase)) >= 2 && strings.Contains(normalized, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *ChatSession) shouldDropTtsEcho(text string) bool {
 	if s == nil || s.clientState == nil || strings.TrimSpace(text) == "" {
 		return false
@@ -1587,6 +1703,16 @@ func (s *ChatSession) shouldDropTtsEcho(text string) bool {
 			return true
 		}
 	}
+	// 1b) 回声经常把相邻两句播报连在一起再被识别错几个字，例如
+	//     "开始了，这个不是小红帽" ← "开始了，" + "这个故事讲的是小红帽…"。
+	//     逐句比较时多出来的那半句刚好把编辑距离顶过阈值，拼起来再比一次。
+	//     只拼最近三句：窗口太长会把无关的真实短句也凑成匹配。
+	if joined := joinRecentTtsTexts(recentTexts, 3); joined != "" {
+		if textLooksLikeTtsEcho(text, joined) {
+			log.Infof("设备 %s 丢弃跨句拼接的 TTS 回声: asr=%q", s.clientState.DeviceID, trimmed)
+			return true
+		}
+	}
 	// 2) 与播报内容无关的明确短指令（停/换一个/等一下…）始终放行，保证可打断。
 	if s.isCommonShortUserCommand(trimmed) {
 		return false
@@ -1596,12 +1722,18 @@ func (s *ChatSession) shouldDropTtsEcho(text string) bool {
 		log.Infof("设备 %s 回声保护期内丢弃语种不符的残留文本: %q", s.clientState.DeviceID, trimmed)
 		return true
 	}
-	// 4) 带语气词前缀的残缺片段几乎总是 AEC 残留/TTS 尾音，保护期内一律丢弃。
+	// 4) 同一个字连续重复的幻听（"你你你你你"）。它与播报内容没有公共字符、
+	//    是中文、长度也超过短片段阈值，上面几条规则都覆盖不到。
+	if looksLikeStutterHallucination(trimmed) {
+		log.Infof("设备 %s 回声保护期内丢弃重复字符幻听: %q", s.clientState.DeviceID, trimmed)
+		return true
+	}
+	// 5) 带语气词前缀的残缺片段几乎总是 AEC 残留/TTS 尾音，保护期内一律丢弃。
 	if looksLikeEchoFiller(normalized) {
 		log.Infof("设备 %s 回声保护期内丢弃语气词片段: %q", s.clientState.DeviceID, trimmed)
 		return true
 	}
-	// 5) 三个字以内的片段在保护期内一律丢弃。
+	// 6) 三个字以内的片段在保护期内一律丢弃。
 	//    真实的短指令已经在第 2 步白名单放行（停/好/换一个/等一下…），
 	//    走到这里说明它既不像刚播报的内容、也不是已知指令，
 	//    绝大多数是 AEC 残留被 ASR 硬凑出来的几个字（日志实测出现过“虽。”“You”）。
@@ -1625,6 +1757,36 @@ func (s *ChatSession) AddAsrResultToQueue(text string, speakerResult *speaker.Id
 
 func (s *ChatSession) AddAsrResultToQueueWithOptions(text string, speakerResult *speaker.IdentifyResult, options llmResponseChannelOptions) error {
 	log.Debugf("AddAsrResultToQueue text: %s", text)
+	// 全双工下 ASR 经常把播报回声和用户插话连成一句。把开头的播报内容剥掉，
+	// 后面的历史、LLM 输入、暂停词判定才只看到用户真正说的部分。
+	if !options.discussionTurn && s.clientState != nil {
+		if recent := s.clientState.GetRecentTtsTexts(); len(recent) > 0 && strings.TrimSpace(text) != "" {
+			stripped := stripKnownTtsPrefix(text, recent)
+			if stripped == "" {
+				log.Debugf("设备 %s ASR 文本全部是播报回声，丢弃: %q", s.clientState.DeviceID, strings.TrimSpace(text))
+				return nil
+			}
+			if stripped != normalizeEchoText(strings.TrimSpace(text)) {
+				log.Debugf("设备 %s 剥离播报回声前缀: %q -> %q", s.clientState.DeviceID, strings.TrimSpace(text), stripped)
+				text = stripped
+			}
+		}
+	}
+	// 播报过程中，除了暂停词以外的文本不开启新回合。全双工下 ASR 会把回声
+	// 幻听成一句完整的话（实测 "好的，你让丹丹和欣欣回去。"），以前它会直接
+	// 排队成新一轮，机器人就对着自己说起话来。用户想让机器人停下/换内容，
+	// 先用暂停词；普通请求等播报结束再说。
+	if !options.discussionTurn && s.isAssistantOutputActive() && !s.isInterruptPhrase(text) {
+		log.Debugf("设备 %s 播报中收到非暂停指令文本，忽略: %q", s.clientState.DeviceID, strings.TrimSpace(text))
+		return nil
+	}
+	// 用来打断的"停/稍等"本身不是新问题：打断后同一句话还会以 final 形式回来，
+	// 不能再当成用户输入触发一轮回答，否则会出现"说停 → 机器人停下 → 两秒后
+	// 又回答一句"的现象。只吞停止类指令，"换一个"仍然要继续处理。
+	if !options.discussionTurn && s.interruptedWithin(3*time.Second) && s.isStopOnlyInterrupt(text) {
+		log.Debugf("设备 %s 打断后的暂停词尾音，跳过作为新输入: %q", s.clientState.DeviceID, strings.TrimSpace(text))
+		return nil
+	}
 	if !options.discussionTurn && s.shouldDropTtsEcho(text) {
 		return nil
 	}
@@ -1714,6 +1876,11 @@ func (s *ChatSession) DoExitChat() {
 
 	// 发送 TTS 再见语
 	s.ttsManager.EnqueueTtsStartWithReason(ctx, "ChatSession.processGoodbye")
+
+	// goodbye 播放期间屏蔽一切打断：此时上行还是开的，播报回声会被 ASR
+	// 识别成一句完整的话并反过来命中退出词，把自己的 goodbye 掐掉。
+	s.setSpeakingGoodbye(true)
+	defer s.setSpeakingGoodbye(false)
 
 	err := s.ttsManager.handleTextResponse(ctx, llm_common.LLMResponseStruct{
 		Text:    goodbyeText,
@@ -1926,7 +2093,9 @@ func (s *ChatSession) actionDoChat(ctx context.Context, text string, speakerResu
 		}
 	}
 
-	if !discussionTurn && s.checkExitWords(text) {
+	// goodbye 播报期：播报回声会被 ASR 识别成退出词（实测“好的，再见”），
+	// 不能再据此重入退出流程把 goodbye 自己掐掉。
+	if !discussionTurn && !s.isSpeakingGoodbye() && s.checkExitWords(text) {
 		// 发布退出聊天事件
 		eventbus.Get().Publish(eventbus.TopicExitChat, &eventbus.ExitChatEvent{
 			ClientState: s.clientState,
@@ -2041,6 +2210,23 @@ func (s *ChatSession) ResetTurnSpeakerInterrupted() {
 	}
 	s.turnSpeakerInterrupted.Store(false)
 	s.turnAsrInterruptDone.Store(false)
+}
+
+// setSpeakingGoodbye 记录 goodbye 播报期。字面量 bool 而不是翻转，
+// 是因为 DoExitChat 用 defer 复位，并发下翻转会出现“置 false 时其实还在播”。
+func (s *ChatSession) setSpeakingGoodbye(v bool) {
+	if s == nil {
+		return
+	}
+	s.speakingGoodbye.Store(v)
+}
+
+// isSpeakingGoodbye 供所有打断路径查询。
+func (s *ChatSession) isSpeakingGoodbye() bool {
+	if s == nil {
+		return false
+	}
+	return s.speakingGoodbye.Load()
 }
 
 // isAssistantOutputActive 判断当前是否有进行中的 LLM/TTS 输出。

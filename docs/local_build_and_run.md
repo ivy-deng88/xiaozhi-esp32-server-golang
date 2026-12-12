@@ -461,6 +461,6 @@ tail -n 100 logs/server.log
 
 - `README.md`
 - `doc/compile_deploy.md`
-- `doc/release_notes_v0.0.1.md`
+- [v_0_0_1/](v_0_0_1/) 版本文档（讨论 MVP 拆分版，原 `doc/release_notes_v0.0.1.md` 内容已迁入）
 - `scripts/run_local.sh`
 - `config/config.yaml.example`

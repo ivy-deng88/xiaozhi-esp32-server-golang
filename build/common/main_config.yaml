@@ -16,9 +16,9 @@ chat:
   speak_request_reuse_window_ms: 60000 # MQTT-UDP 主动播报链路复用窗口（毫秒）
   realtime_mode: 5 # 1: vad打断模式 2: asr打断模式 3: asr时识别到声纹时进行打断 4: asr出结果打断(兼容流式或离线) 5: asr文本打断(仅在有LLM/TTS输出时触发，严格排除回声，推荐)
   realtime_vad_interrupt_ms: 500   # 仅 mode 1 使用：VAD 判定“用户开始说话”并打断播报所需的连续语音时长（毫秒）
-  pre_asr_text_silence_duration: 1600 # realtime 模式未收到任何 ASR 文本时的最长等待静音时长（毫秒），超时后收口当前 ASR 流，避免 TTS 回声无限累积
+  pre_asr_text_silence_duration: 600 # realtime 模式未收到任何 ASR 文本时的最长等待静音时长（毫秒），超时后收口当前 ASR 流，避免 TTS 回声无限累积
   tts_echo_guard_ms: 3000          # TTS 播放期间的回声文本保护窗口（毫秒）
-  tts_echo_tail_guard_ms: 3000     # TTS 停止后的回声保护窗口（毫秒），需覆盖“尾音采回+上行+ASR返回”整条链路延迟
+  tts_echo_tail_guard_ms: 3000     # TTS 停止后的回声保护窗口（毫秒）
 
 # 多设备机器人讨论配置
 discussion:
