@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -113,6 +114,11 @@ const (
 	chatMcpInitStateInFlight
 	chatMcpInitStateReady
 )
+
+// mcpWarmupJitterMax 是 MQTT transport-ready 预热 MCP 时的随机延迟上限：
+// broker 重启后大量设备同时重连 + tools/list 会形成突发流量，随机错峰
+// 摊平。hello 快速路径不抖动（唤醒后立即对话工具可用性优先）。测试里可置 0。
+var mcpWarmupJitterMax = 3 * time.Second
 
 const (
 	defaultSpeakRequestReuseWindow = 60 * time.Second
@@ -598,6 +604,10 @@ func (c *ChatManager) scheduleMcpInitOnHelloLocked(msg *ClientMessage) {
 }
 
 func (c *ChatManager) scheduleMcpInitLocked() {
+	c.scheduleMcpInitLockedWithDelay(0)
+}
+
+func (c *ChatManager) scheduleMcpInitLockedWithDelay(delay time.Duration) {
 	if c.mcpTransport == nil {
 		return
 	}
@@ -619,6 +629,14 @@ func (c *ChatManager) scheduleMcpInitLocked() {
 	deviceID := c.clientState.DeviceID
 	transportType := strings.TrimSpace(c.mcpTransport.GetMcpTransportType())
 	go func() {
+		if delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-c.ctx.Done():
+				c.finishMcpInit(transportType, c.ctx.Err())
+				return
+			}
+		}
 		err := initMcp(deviceID, c.mcpTransport)
 		c.finishMcpInit(transportType, err)
 	}()
@@ -1257,7 +1275,11 @@ func (c *ChatManager) GetTransportType() string {
 func (c *ChatManager) WarmupMcp() {
 	c.helloMu.Lock()
 	defer c.helloMu.Unlock()
-	c.scheduleMcpInitLocked()
+	var delay time.Duration
+	if mcpWarmupJitterMax > 0 {
+		delay = time.Duration(rand.Int63n(int64(mcpWarmupJitterMax)))
+	}
+	c.scheduleMcpInitLockedWithDelay(delay)
 }
 
 func (c *ChatManager) GetSession() *ChatSession {

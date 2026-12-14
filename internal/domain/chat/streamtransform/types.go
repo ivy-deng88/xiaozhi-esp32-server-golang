@@ -21,6 +21,14 @@ const (
 	ItemKindToolCalls   ItemKind = "tool_calls"
 )
 
+// Meta keys shared between output transformers and their consumers.
+// Emotion markers are parsed by the emotion_marker plugin (priority <
+// output_segmenter) and carried on the first text item of a reply.
+const (
+	MetaEmotion          = "emotion"
+	MetaEmotionIntensity = "emotion_intensity"
+)
+
 type Item struct {
 	Kind      ItemKind
 	Text      string

@@ -46,6 +46,7 @@ const (
 	ttsTurnPlaybackSettledKey
 	llmTurnReplyNotifierKey
 	discussionTurnKey
+	llmEmotionKey
 )
 
 const (
@@ -54,6 +55,16 @@ const (
 	interruptStageExtraKey = "interrupt_stage"
 	interruptContentSuffix = " [用户打断]"
 )
+
+// emotionMarkerPromptInstruction 追加到系统提示词末尾：要求模型在每次回复
+// 最开头输出且仅输出一个 [[emo:<情绪>:<强度>]] 标记。标记由
+// plugins/emotion_marker 插件在服务端剥离（不朗读、不进历史），解析为
+// {"type":"llm","emotion":...,"emotion_intensity":...} 驱动固件表情。
+// 模型没输出标记时 fail-open：按无情绪正常播报。
+const emotionMarkerPromptInstruction = `
+表情标记指令（必须严格遵守）: 在每次回复的最开头、任何正文之前，输出且仅输出一个情绪标记，格式为 [[emo:<情绪>:<强度>]]，例如 [[emo:happy:80]]。标记之后直接开始正文，不要在正文中重复标记，不要解释标记。
+<情绪> 只能从 happy（开心）、laughing（大笑）、angry（生气）、sad（难过）、thinking（思考）、surprised（惊讶）、relaxed（放松）、loving（喜欢）、confused（困惑）、embarrassed（害羞）、playful（调皮）、neutral（平静）中选择一个最贴合本句语气的一个。
+<强度> 是 0 到 100 的整数，表示这句的情绪强度：平淡语气用 30-50，明显情绪用 70-100，没有明显情绪时用 neutral:40。`
 
 // GetLastMessageID 获取最近保存的消息的 MessageID（用于两阶段保存）
 func (l *LLMManager) GetLastMessageID(role string) (string, bool) {
@@ -112,6 +123,7 @@ type llmResponseChannelOptions struct {
 	onEndFunc          func(err error, args ...any)
 	onTTSPlaybackStart func()
 	onLLMTurnReply     func(text string, err error)
+	onLLMEmotion       func(emotion string, intensity int)
 	discussionTurn     bool
 	ttsTurnEndPolicy   ttsTurnEndPolicy
 	ttsTracker         *ttsTurnTracker
@@ -127,6 +139,22 @@ func withLLMTurnReplyCallback(ctx context.Context, callback func(text string, er
 		return ctx
 	}
 	return context.WithValue(ctx, llmTurnReplyNotifierKey, &llmTurnReplyNotifier{fn: callback})
+}
+
+func withLLMEmotionCallback(ctx context.Context, callback func(emotion string, intensity int)) context.Context {
+	if ctx == nil || callback == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, llmEmotionKey, callback)
+}
+
+func notifyLLMEmotion(ctx context.Context, emotion string, intensity int) {
+	if ctx == nil || emotion == "" {
+		return
+	}
+	if callback, ok := ctx.Value(llmEmotionKey).(func(string, int)); ok && callback != nil {
+		callback(emotion, intensity)
+	}
 }
 
 func notifyLLMTurnReply(ctx context.Context, text string, err error) {
@@ -430,6 +458,14 @@ func (l *LLMManager) handleLLMWithContextAndTools(
 				}
 			case streamtransform.ItemKindTextDelta, streamtransform.ItemKindTextSegment:
 				response.Text = item.Text
+				if item.Meta != nil {
+					if v, ok := item.Meta[streamtransform.MetaEmotion].(string); ok {
+						response.Emotion = v
+					}
+					if v, ok := item.Meta[streamtransform.MetaEmotionIntensity].(int); ok {
+						response.EmotionIntensity = v
+					}
+				}
 				if strings.TrimSpace(item.Text) != "" {
 					response.IsStart = isFirstOutput
 					if !firstSegment {
@@ -702,6 +738,7 @@ func (l *LLMManager) handleLLMResponseChannelAsync(ctx context.Context, userMess
 	ctx = withTTSPlaybackStartHook(ctx, options.onTTSPlaybackStart)
 	ctx = withTTSTurnEndPolicy(ctx, options.ttsTurnEndPolicy)
 	ctx = withLLMTurnReplyCallback(ctx, options.onLLMTurnReply)
+	ctx = withLLMEmotionCallback(ctx, options.onLLMEmotion)
 	if options.discussionTurn {
 		ctx = withDiscussionTurn(ctx)
 	}
@@ -937,6 +974,7 @@ func (l *LLMManager) handleLLMResponse(ctx context.Context, userMessage *schema.
 	}
 	toolExecutor := newToolCallExecutor(l, toolExecCtx)
 	assistantSaved := false
+	emotionSent := false
 	result := llmHandleResult{}
 
 	saveInterruptedAssistant := func() {
@@ -1003,6 +1041,17 @@ func (l *LLMManager) handleLLMResponse(ctx context.Context, userMessage *schema.
 				}
 
 				llmResponse.Text = sanitizeTTSResponseText(llmResponse.Text)
+				// 每轮回复只发一次情绪（插件只挂在首段上，这里再兜底防重复）；
+				// 必须在首句 TTS 之前发，固件 SetEmotion 后表情立刻演起来。
+				if !emotionSent && llmResponse.Emotion != "" {
+					emotionSent = true
+					notifyLLMEmotion(ctx, llmResponse.Emotion, llmResponse.EmotionIntensity)
+					if err := l.serverTransport.SendLLMEmotion(llmResponse.Emotion, llmResponse.EmotionIntensity); err != nil {
+						log.Warnf("发送 llm emotion 失败: %v", err)
+					} else {
+						log.Debugf("llm emotion -> %s (intensity %d)", llmResponse.Emotion, llmResponse.EmotionIntensity)
+					}
+				}
 				hasText := strings.TrimSpace(llmResponse.Text) != ""
 				if hasText || llmResponse.IsStart || llmResponse.IsEnd {
 					// 双流式收尾依赖空文本的 IsEnd 信号，不能只在有文本时才传给 TTS。
@@ -1276,6 +1325,7 @@ func (l *LLMManager) GetMessages(ctx context.Context, userMessage *schema.Messag
 	}
 
 	systemPrompt += buildKnowledgeSearchRoutingPolicy(l.clientState.DeviceConfig.KnowledgeBases)
+	systemPrompt += emotionMarkerPromptInstruction
 
 	retMessage := make([]*schema.Message, 0)
 	retMessage = append(retMessage, &schema.Message{

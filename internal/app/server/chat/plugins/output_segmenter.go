@@ -37,6 +37,39 @@ type outputSegmenterTransformer struct {
 	minLen           int
 	maxLen           int
 	isFirst          bool
+	// emotionMeta 暂存上游插件（如 emotion_marker）挂在某个 delta 上的情绪
+	// Meta：分段以句子边界为准，段的 Meta 取自触发分段的 delta，直接透传
+	// 会把情绪丢掉，所以先攒住，挂到第一个发出的段上后清空。
+	emotionMeta map[string]any
+}
+
+func (t *outputSegmenterTransformer) stashEmotionMeta(meta map[string]any) {
+	if t.emotionMeta != nil || meta == nil {
+		return
+	}
+	if _, ok := meta[streamtransform.MetaEmotion]; !ok {
+		return
+	}
+	t.emotionMeta = map[string]any{streamtransform.MetaEmotion: meta[streamtransform.MetaEmotion]}
+	if v, ok := meta[streamtransform.MetaEmotionIntensity]; ok {
+		t.emotionMeta[streamtransform.MetaEmotionIntensity] = v
+	}
+}
+
+func (t *outputSegmenterTransformer) takeEmotionMeta(base map[string]any) map[string]any {
+	if t.emotionMeta == nil {
+		return base
+	}
+	stashed := t.emotionMeta
+	t.emotionMeta = nil
+	merged := make(map[string]any, len(base)+len(stashed))
+	for k, v := range base {
+		merged[k] = v
+	}
+	for k, v := range stashed {
+		merged[k] = v
+	}
+	return merged
 }
 
 func (t *outputSegmenterTransformer) Transform(item streamtransform.Item) (streamtransform.Result, error) {
@@ -61,6 +94,7 @@ func (t *outputSegmenterTransformer) Close() error {
 
 func (t *outputSegmenterTransformer) transformText(item streamtransform.Item) streamtransform.Result {
 	out := t.flushPendingToolCalls(item.Meta, false)
+	t.stashEmotionMeta(item.Meta)
 
 	if item.Text != "" {
 		t.textBuffer.WriteString(item.Text)
@@ -77,7 +111,7 @@ func (t *outputSegmenterTransformer) transformText(item streamtransform.Item) st
 			out = append(out, streamtransform.Item{
 				Kind: streamtransform.ItemKindTextSegment,
 				Text: sentence,
-				Meta: item.Meta,
+				Meta: t.takeEmotionMeta(item.Meta),
 			})
 			t.isFirst = false
 		}
@@ -136,7 +170,7 @@ func (t *outputSegmenterTransformer) flushPendingText(meta map[string]any, force
 		Kind:  streamtransform.ItemKindTextSegment,
 		Text:  buffered,
 		IsEnd: isEnd,
-		Meta:  meta,
+		Meta:  t.takeEmotionMeta(meta),
 	}}
 }
 

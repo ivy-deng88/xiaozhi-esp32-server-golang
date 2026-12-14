@@ -97,22 +97,23 @@ type ServerNotifyMessage struct {
 
 // ServerMessage 表示服务器消息
 type ServerMessage struct {
-	Type           string                   `json:"type"`
-	Text           string                   `json:"text,omitempty"`
-	SessionID      string                   `json:"session_id,omitempty"`
-	Version        int                      `json:"version"`
-	State          string                   `json:"state,omitempty"`
-	Transport      string                   `json:"transport,omitempty"`
-	AudioFormat    *types_audio.AudioFormat `json:"audio_params,omitempty"`
-	Emotion        string                   `json:"emotion,omitempty"`
-	AutoListen     *bool                    `json:"auto_listen,omitempty"`
-	Udp            *UdpConfig               `json:"udp,omitempty"`
-	PayLoad        json.RawMessage          `json:"payload,omitempty"`
-	RoomID         string                   `json:"room_id,omitempty"`
-	TurnID         uint64                   `json:"turn_id,omitempty"`
-	OriginDeviceID string                   `json:"origin_device_id,omitempty"`
-	SpeakerName    string                   `json:"speaker_name,omitempty"`
-	PeerID         string                   `json:"peer_id,omitempty"`
-	Role           string                   `json:"role,omitempty"`
-	Priority       string                   `json:"priority,omitempty"`
+	Type             string                   `json:"type"`
+	Text             string                   `json:"text,omitempty"`
+	SessionID        string                   `json:"session_id,omitempty"`
+	Version          int                      `json:"version"`
+	State            string                   `json:"state,omitempty"`
+	Transport        string                   `json:"transport,omitempty"`
+	AudioFormat      *types_audio.AudioFormat `json:"audio_params,omitempty"`
+	Emotion          string                   `json:"emotion,omitempty"`
+	EmotionIntensity *int                     `json:"emotion_intensity,omitempty"` // 0-100, llm 消息可选
+	AutoListen       *bool                    `json:"auto_listen,omitempty"`
+	Udp              *UdpConfig               `json:"udp,omitempty"`
+	PayLoad          json.RawMessage          `json:"payload,omitempty"`
+	RoomID           string                   `json:"room_id,omitempty"`
+	TurnID           uint64                   `json:"turn_id,omitempty"`
+	OriginDeviceID   string                   `json:"origin_device_id,omitempty"`
+	SpeakerName      string                   `json:"speaker_name,omitempty"`
+	PeerID           string                   `json:"peer_id,omitempty"`
+	Role             string                   `json:"role,omitempty"`
+	Priority         string                   `json:"priority,omitempty"`
 }

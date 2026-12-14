@@ -157,13 +157,13 @@ func (m *DiscussionManager) run(ctx context.Context, run *discussionRun) {
 			}
 
 			turnID := uint64((round-1)*len(run.participants) + index + 1)
-			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStart, "")
+			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStart, "", "", 0)
 
 			prompt := discussion.BuildTurnPrompt(run.topic, run.participants, participant, transcript, round, rounds)
-			reply, err := manager.Talk(ctx, prompt)
+			reply, emotion, emotionIntensity, err := manager.TalkWithEmotion(ctx, prompt)
 			if err != nil {
 				log.Warnf("讨论 id=%s 第 %d 轮 %s 发言失败: %v", run.id, round, participant.DisplayName, err)
-				m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateAbort, "")
+				m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateAbort, "", "", 0)
 				if ctx.Err() != nil {
 					return
 				}
@@ -172,14 +172,14 @@ func (m *DiscussionManager) run(ctx context.Context, run *discussionRun) {
 			reply = trimDiscussionReply(reply, discussionTranscriptReplyMaxChars())
 			if reply == "" {
 				log.Warnf("讨论 id=%s 第 %d 轮 %s 回复为空，跳过", run.id, round, participant.DisplayName)
-				m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStop, "")
+				m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStop, "", "", 0)
 				continue
 			}
 
-			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateSentenceStart, reply)
+			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateSentenceStart, reply, emotion, emotionIntensity)
 			transcript = append(transcript, fmt.Sprintf("%s：%s", participant.DisplayName, reply))
-			log.Infof("讨论发言: id=%s round=%d speaker=%s text=%q", run.id, round, participant.DisplayName, reply)
-			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStop, "")
+			log.Infof("讨论发言: id=%s round=%d speaker=%s emotion=%s text=%q", run.id, round, participant.DisplayName, emotion, reply)
+			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStop, "", "", 0)
 
 			if index < len(run.participants)-1 {
 				if err := sleepDiscussionGap(ctx); err != nil {
@@ -230,7 +230,7 @@ func (m *DiscussionManager) stopRunAudio(run *discussionRun, reason string) {
 		return
 	}
 	initiator := discussion.Participant{DeviceID: run.initiator}
-	m.sendPeerSpeech(run, initiator, 0, msgdata.MessageStateAbort, "")
+	m.sendPeerSpeech(run, initiator, 0, msgdata.MessageStateAbort, "", "", 0)
 	seen := make(map[string]struct{}, len(run.participants)+1)
 	devices := append([]discussion.Participant{{DeviceID: run.initiator}}, run.participants...)
 	for _, participant := range devices {
@@ -321,17 +321,21 @@ func (m *DiscussionManager) deviceInActiveRunLocked(deviceID, exceptRunID string
 // sendPeerSpeech notifies every participant except the current speaker that a
 // robot-to-robot turn started, produced text, or finished. The speaker itself
 // continues through the normal LLM/TTS path and does not receive a peer event.
-func (m *DiscussionManager) sendPeerSpeech(run *discussionRun, speaker discussion.Participant, turnID uint64, state, text string) {
+// emotion/intensity 只在 sentence_start 时携带（发言者情绪），随字幕一起
+// 发给听众，让听众设备同步演出发言者的表情。
+func (m *DiscussionManager) sendPeerSpeech(run *discussionRun, speaker discussion.Participant, turnID uint64, state, text, emotion string, emotionIntensity int) {
 	if m == nil || run == nil || !discussionPeerEventsEnabled() {
 		return
 	}
 	options := chat.PeerSpeechOptions{
-		RoomID:         run.id,
-		TurnID:         turnID,
-		OriginDeviceID: speaker.DeviceID,
-		SpeakerName:    speaker.DisplayName,
-		Role:           msgdata.PeerRoleBot,
-		Priority:       msgdata.PeerPriorityNormal,
+		RoomID:           run.id,
+		TurnID:           turnID,
+		OriginDeviceID:   speaker.DeviceID,
+		SpeakerName:      speaker.DisplayName,
+		Role:             msgdata.PeerRoleBot,
+		Priority:         msgdata.PeerPriorityNormal,
+		Emotion:          emotion,
+		EmotionIntensity: emotionIntensity,
 	}
 	for _, peer := range run.participants {
 		if peer.DeviceID == speaker.DeviceID {

@@ -811,6 +811,10 @@ func TestHandleMqttTransportReadyResetsConversationState(t *testing.T) {
 }
 
 func TestHandleMqttTransportReadyResetsMcpRuntimeBeforeWarmup(t *testing.T) {
+	oldWarmupJitter := mcpWarmupJitterMax
+	mcpWarmupJitterMax = 0
+	defer func() { mcpWarmupJitterMax = oldWarmupJitter }()
+
 	manager, _ := newSpeakRequestTestManager(types_conn.TransportTypeMqttUdp)
 	manager.mcpInitState = chatMcpInitStateReady
 

@@ -570,6 +570,17 @@ const refreshDeviceMcpTools = async () => {
 const buildExampleFromSchema = (schema = {}) => {
   if (!schema || typeof schema !== 'object') return {}
   if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum[0]
+  // Prefer the declared default so generated examples pass the device's
+  // own validation (e.g. duration_ms minimum 200); fall back to clamping
+  // the placeholder into [minimum, maximum] when no default is declared.
+  if (schema.default !== undefined) return schema.default
+
+  const clampNumber = (value) => {
+    let result = value
+    if (typeof schema.minimum === 'number' && result < schema.minimum) result = schema.minimum
+    if (typeof schema.maximum === 'number' && result > schema.maximum) result = schema.maximum
+    return result
+  }
 
   const type = schema.type || 'object'
   if (type === 'object') {
@@ -583,8 +594,8 @@ const buildExampleFromSchema = (schema = {}) => {
   if (type === 'array') {
     return [buildExampleFromSchema(schema.items || {})]
   }
-  if (type === 'number') return 0.1
-  if (type === 'integer') return 0
+  if (type === 'number') return clampNumber(0.1)
+  if (type === 'integer') return clampNumber(0)
   if (type === 'boolean') return false
   return ''
 }

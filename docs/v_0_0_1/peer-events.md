@@ -16,6 +16,8 @@
 | `peer_id` | 接收事件的目标设备 device_id |
 | `role` | 当前为 `bot` |
 | `priority` | 当前为 `normal` |
+| `emotion` | `sentence_start` 时可选，发言者本轮回复的情绪名（由回复开头的 `[[emo:...]]` 标记解析）；发言者自身通过 `llm` 消息同步收到同一情绪 |
+| `emotion_intensity` | 可选，0–100 的情绪强度；缺省时固件用该表情的默认强度 |
 
 该事件只承载控制信息和文本，不复制发言机器人的 TTS 音频流。
 可通过 `discussion.send_peer_events: false` 关闭该事件下发。
@@ -30,7 +32,7 @@
 | 服务端 `state` | 固件行为 |
 | --- | --- |
 | `start` | `HandlePeerMessage` → `BeginPeerSpeech()`，置 `peer_speaking_`，display 显示发言者名称，表情转 `neutral` |
-| `sentence_start` | `UpdatePeerSpeechText()`，把对端回复文本推送到屏幕 |
+| `sentence_start` | `UpdatePeerSpeechText()` 把对端回复文本推送到屏幕；若带 `emotion` 字段，同步调用 `SetEmotion()` 让听众设备演出发言者的表情（强度见 `emotion_intensity`） |
 | `stop` | `IsCurrentPeerTurn()` 校验后 `EndPeerSpeech(false)` |
 | `abort` | `IsCurrentPeerTurn()` 校验后 `EndPeerSpeech(true)` |
 

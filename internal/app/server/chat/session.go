@@ -1818,6 +1818,7 @@ func (s *ChatSession) AddAsrResultToQueueWithOptions(text string, speakerResult 
 	ctx = withTTSPlaybackStartHook(ctx, options.onTTSPlaybackStart)
 	ctx = withTTSTurnEndPolicy(ctx, options.ttsTurnEndPolicy)
 	ctx = withLLMTurnReplyCallback(ctx, options.onLLMTurnReply)
+	ctx = withLLMEmotionCallback(ctx, options.onLLMEmotion)
 	if options.discussionTurn {
 		ctx = withDiscussionTurn(ctx)
 	}

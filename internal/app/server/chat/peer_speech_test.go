@@ -47,6 +47,33 @@ func TestSendPeerSpeechSerializesDiscussionMetadata(t *testing.T) {
 	}
 }
 
+func TestSendPeerSpeechSerializesEmotion(t *testing.T) {
+	manager, conn := newSpeakRequestTestManager(types_conn.TransportTypeWebsocket)
+
+	err := manager.SendPeerSpeech(msgdata.MessageStateSentenceStart, "哈哈太好笑了", PeerSpeechOptions{
+		RoomID:           "room-001",
+		TurnID:           4,
+		OriginDeviceID:   "device-a",
+		SpeakerName:      "小明",
+		PeerID:           "device-b",
+		Role:             msgdata.PeerRoleBot,
+		Priority:         msgdata.PeerPriorityNormal,
+		Emotion:          "laughing",
+		EmotionIntensity: 85,
+	})
+	if err != nil {
+		t.Fatalf("SendPeerSpeech returned error: %v", err)
+	}
+
+	msg := waitForServerMessage(t, conn, 0)
+	if msg.Emotion != "laughing" {
+		t.Fatalf("expected peer emotion laughing, got %q", msg.Emotion)
+	}
+	if msg.EmotionIntensity == nil || *msg.EmotionIntensity != 85 {
+		t.Fatalf("expected peer emotion_intensity 85, got %v", msg.EmotionIntensity)
+	}
+}
+
 func TestSendPeerSpeechRejectsNilManager(t *testing.T) {
 	var manager *ChatManager
 	if err := manager.SendPeerSpeech(msgdata.MessageStateStart, "", PeerSpeechOptions{}); err == nil {

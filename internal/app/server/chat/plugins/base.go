@@ -8,6 +8,7 @@ func Init(registry *streamtransform.Registry) {
 		return
 	}
 
-	// 注册输出整形插件（文本分段 + tool call 收口）
+	// 注册输出整形插件（情绪标记剥离 + 文本分段 + tool call 收口）
+	RegisterEmotionMarker(registry)
 	RegisterOutputSegmenter(registry)
 }

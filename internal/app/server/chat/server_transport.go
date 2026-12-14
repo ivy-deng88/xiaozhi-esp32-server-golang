@@ -38,6 +38,10 @@ type PeerSpeechOptions struct {
 	PeerID         string
 	Role           string
 	Priority       string
+	// Emotion/EmotionIntensity 随 sentence_start 一起发给听众设备，
+	// 让听众在显示发言字幕的同时演出发言者的情绪。Intensity 0 表示不指定。
+	Emotion          string
+	EmotionIntensity int
 }
 
 // DrainPendingAudio clears transport-level buffered audio before an interrupt stop.
@@ -190,6 +194,14 @@ func (s *ServerTransport) SendPeerSpeech(state, text string, options PeerSpeechO
 		PeerID:         options.PeerID,
 		Role:           options.Role,
 		Priority:       options.Priority,
+		Emotion:        options.Emotion,
+	}
+	if options.EmotionIntensity > 0 {
+		v := options.EmotionIntensity
+		if v > 100 {
+			v = 100
+		}
+		msg.EmotionIntensity = &v
 	}
 	bytes, err := json.Marshal(msg)
 	if err != nil {
@@ -313,6 +325,35 @@ func (s *ServerTransport) SendSentenceEnd(text string) error {
 	}
 	s.clientState.SetStatus(ClientStatusTTSStart)
 	return nil
+}
+
+// SendLLMEmotion 发送 {"type":"llm","emotion":...} 消息给固件驱动表情。
+// intensity 为 0 表示不指定（固件用该表情的默认强度）。
+func (s *ServerTransport) SendLLMEmotion(emotion string, intensity int) error {
+	if s == nil || s.transport == nil || strings.TrimSpace(emotion) == "" {
+		return nil
+	}
+	sessionID := ""
+	if s.clientState != nil {
+		sessionID = s.clientState.SessionID
+	}
+	response := ServerMessage{
+		Type:      ServerMessageTypeLlm,
+		Emotion:   emotion,
+		SessionID: sessionID,
+	}
+	if intensity > 0 {
+		v := intensity
+		if v > 100 {
+			v = 100
+		}
+		response.EmotionIntensity = &v
+	}
+	bytes, err := json.Marshal(response)
+	if err != nil {
+		return err
+	}
+	return s.transport.SendCmd(bytes)
 }
 
 func (s *ServerTransport) SendCmd(cmdBytes []byte) error {

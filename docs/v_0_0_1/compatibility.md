@@ -21,6 +21,16 @@
 2026-12-12 起固件侧已完整实现 `peer` 处理（见 [peer-events.md](peer-events.md)），
 新旧固件可在同一次讨论中混用。
 
+补充（2026-12-12，`llm` 情绪消息）：主服务现在会随回复发送
+`{"type":"llm","emotion":"happy","emotion_intensity":80}`。`emotion` 是固件
+早已支持的字段，`emotion_intensity`（0–100）是可选扩展：旧固件会忽略它
+只取情绪名按默认强度演出，不带该字段的固件则保持原行为。情绪由 LLM 回复
+开头的 `[[emo:<情绪>:<强度>]]` 标记承载，标记在服务端流式管线中被剥离，
+不会进入 TTS 文本和聊天历史；模型不输出标记时按无情绪正常播报。
+多设备讨论时同一情绪还会随 `peer` 的 `sentence_start` 字段
+（`emotion` / `emotion_intensity`，见 [peer-events.md](peer-events.md)）
+发给听众设备，发言者自身则走正常的 `llm` 消息。
+
 ## 4. 回滚方案
 
 如果不需要多人讨论功能，可以优先使用配置回滚：
