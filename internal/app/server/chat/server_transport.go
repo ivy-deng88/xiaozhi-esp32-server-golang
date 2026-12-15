@@ -210,6 +210,29 @@ func (s *ServerTransport) SendPeerSpeech(state, text string, options PeerSpeechO
 	return s.transport.SendCmd(bytes)
 }
 
+// SendListenStop tells the device to leave listening and return to idle
+// (used when a discussion ends, so the mic does not stay open picking up
+// room echo as fresh user input).
+func (s *ServerTransport) SendListenStop() error {
+	if s == nil || s.transport == nil {
+		return fmt.Errorf("server transport is nil")
+	}
+	sessionID := ""
+	if s.clientState != nil {
+		sessionID = s.clientState.SessionID
+	}
+	msg := ServerMessage{
+		Type:      ServerMessageTypeListen,
+		State:     MessageStateStop,
+		SessionID: sessionID,
+	}
+	bytes, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	return s.transport.SendCmd(bytes)
+}
+
 func (s *ServerTransport) SendMqttGoodbye() error {
 	msg := ServerMessage{
 		Type:      ServerMessageTypeGoodBye,

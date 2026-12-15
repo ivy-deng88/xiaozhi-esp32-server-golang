@@ -1306,6 +1306,17 @@ func (c *ChatManager) SendPeerSpeech(state, text string, options PeerSpeechOptio
 	return c.serverTransport.SendPeerSpeech(state, text, options)
 }
 
+// SendListenStop tells this device to leave listening and return to idle.
+func (c *ChatManager) SendListenStop() error {
+	if c == nil || c.serverTransport == nil {
+		return fmt.Errorf("chat manager or server transport is nil")
+	}
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return fmt.Errorf("device %s connection is closed", c.GetDeviceId())
+	}
+	return c.serverTransport.SendListenStop()
+}
+
 func (c *ChatManager) SendNotify(audioURL string, subtitles []NotifySubtitle) error {
 	if c == nil || c.serverTransport == nil {
 		return fmt.Errorf("chat manager or server transport is nil")

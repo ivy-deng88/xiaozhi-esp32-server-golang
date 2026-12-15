@@ -160,6 +160,7 @@ func (ac *AdminController) GetDeviceConfigs(c *gin.Context) {
 		KnowledgeBases  []KnowledgeBaseInfo         `json:"knowledge_bases"`
 		Prompt          string                      `json:"prompt"`
 		AgentID         string                      `json:"agent_id"`
+		DeviceNickname  string                      `json:"device_nickname"`
 		MemoryMode      string                      `json:"memory_mode"`
 		SpeakerChatMode string                      `json:"speaker_chat_mode"`
 		MCPServiceNames string                      `json:"mcp_service_names"`
@@ -197,6 +198,7 @@ func (ac *AdminController) GetDeviceConfigs(c *gin.Context) {
 		// 设备存在，查找智能体
 		deviceFound = true
 		response.AgentID = fmt.Sprintf("%d", device.AgentID)
+		response.DeviceNickname = strings.TrimSpace(device.NickName)
 		log.Printf("设备 %s 存在，AgentID: %d", deviceID, device.AgentID)
 		if err := ac.DB.First(&agent, device.AgentID).Error; err != nil {
 			if err == gorm.ErrRecordNotFound {

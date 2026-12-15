@@ -1054,7 +1054,41 @@ func (s *ChatSession) GetRandomGreeting() string {
 		return "你好，有啥好玩的."
 	}
 	rand.Seed(time.Now().UnixNano())
-	return greetingList[rand.Intn(len(greetingList))]
+	greeting := greetingList[rand.Intn(len(greetingList))]
+	// greeting_list 条目可含 {name} 占位符，用设备昵称替换以实现按设备
+	// 定制的欢迎语（如"我是小明"）；取不到昵称时回退为"小智"保持既有行为。
+	if strings.Contains(greeting, "{name}") {
+		greeting = formatGreeting(greeting, s.deviceNicknameForGreeting())
+	}
+	return greeting
+}
+
+// formatGreeting 把欢迎语模板中的 {name} 替换为设备昵称，昵称为空时回退默认名。
+func formatGreeting(greeting string, nickname string) string {
+	name := strings.TrimSpace(nickname)
+	if name == "" {
+		name = "小智"
+	}
+	return strings.ReplaceAll(greeting, "{name}", name)
+}
+
+// deviceNicknameForGreeting 通过配置提供者取本设备的昵称，失败/未命名时返回空。
+func (s *ChatSession) deviceNicknameForGreeting() string {
+	if s == nil || s.clientState == nil || strings.TrimSpace(s.clientState.DeviceID) == "" {
+		return ""
+	}
+	provider, err := user_config.GetProvider(viper.GetString("config_provider.type"))
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cfg, err := provider.GetUserConfig(ctx, s.clientState.DeviceID)
+	if err != nil {
+		log.Debugf("欢迎语获取设备昵称失败，回退默认名: device=%s err=%v", s.clientState.DeviceID, err)
+		return ""
+	}
+	return strings.TrimSpace(cfg.DeviceNickname)
 }
 
 func (s *ChatSession) AddTextToTTSQueue(text string) error {

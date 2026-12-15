@@ -92,7 +92,7 @@ discussion:
   max_participants: 4
   turn_timeout_seconds: 90
   roster_cache_seconds: 60
-  gap_ms: 400
+  gap_ms: 2400
   transcript_reply_max_chars: 200
   trigger_keywords: ["讨论一下", "商量一下", "聊一聊", "你们说说", "讨论", "商量", "辩论", "聊聊"]
   stop_keywords: ["停止讨论", "结束讨论", "别讨论了", "不要讨论了", "讨论结束"]
@@ -144,7 +144,7 @@ DiscussionManager
   -> 小丽发言：peer start -> Talk(prompt + 小明回复) -> peer sentence_start -> peer stop
   -> 小明第二轮
   -> ...
-  -> peer abort，停止 TTS，退出讨论模式
+  -> peer abort，停止 TTS，向参与者发送 listen stop（设备回待机），退出讨论模式
 ```
 
 每个机器人仍然使用自己的 LLM、TTS 和音频通道；讨论编排器只负责决定"谁在什么时候说什么"，不直接替机器人生成音频。
@@ -202,5 +202,15 @@ Authorization: Bearer <manager.auth_token>
 配置建议：
 
 - 设备数量较多时，适当降低 `max_participants`，避免单次讨论过长。
-- 如果 TTS 尾音较长或设备拾音延迟明显，可以适当增大 `gap_ms`。
+- `gap_ms` 必须大于等于 TTS 发送端的提前量（`tts.go` 中 `cacheFrameCount` 对应
+  的 2100ms）再加回声/playback 收口余量，否则上一位尾音还在设备解码队列里
+  （最长约 3 秒）时下一位就已开口，听感是重叠与截尾。实测 2400ms。注意字幕
+  也按相同提前量延迟下发（发送后 2100ms 才显示对应句子）。
+- 讨论结束时服务端向全部参与者发送 `{"type":"listen","state":"stop"}`，
+  设备据此停上行、回待机；若无此消息，设备会留在 realtime 聆听并把房间
+  回声误判为用户输入。固件侧对该消息的处理见固件仓库 `application.cc`
+  的 listen/stop 分支。
+- 发言方等待收尾以服务端发送时间线为准（无设备播放完成回执）；WiFi 交付
+  成簇延迟（实测 1–2 秒）靠上述提前量余量吸收，固件每轮汇总日志
+  `TTS turn summary` 的 `drop_full / underrun / push_gap_max` 可用于确认。
 - 如果模型响应较慢，可以增大 `turn_timeout_seconds`，但会增加异常设备的等待时间。

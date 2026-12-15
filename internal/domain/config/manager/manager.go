@@ -118,6 +118,7 @@ func (c *ConfigManager) GetUserConfig(ctx context.Context, deviceID string) (typ
 			KnowledgeBases  []types.KnowledgeBaseRef `json:"knowledge_bases"`
 			Prompt          string                   `json:"prompt"`
 			AgentId         string                   `json:"agent_id"`
+			DeviceNickname  string                   `json:"device_nickname"`
 			MemoryMode      string                   `json:"memory_mode"`
 			SpeakerChatMode string                   `json:"speaker_chat_mode"`
 			MCPServiceNames string                   `json:"mcp_service_names"`
@@ -217,6 +218,7 @@ func (c *ConfigManager) GetUserConfig(ctx context.Context, deviceID string) (typ
 		MemoryMode:      response.Data.MemoryMode,
 		SpeakerChatMode: response.Data.SpeakerChatMode,
 		AgentId:         response.Data.AgentId,
+		DeviceNickname:  strings.TrimSpace(response.Data.DeviceNickname),
 		MCPServiceNames: strings.TrimSpace(response.Data.MCPServiceNames),
 		OpenClaw: types.OpenClawConfig{
 			Allowed:       response.Data.OpenClaw.Allowed,

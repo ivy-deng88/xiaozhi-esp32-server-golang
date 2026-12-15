@@ -181,7 +181,11 @@ func (m *DiscussionManager) run(ctx context.Context, run *discussionRun) {
 			log.Infof("讨论发言: id=%s round=%d speaker=%s emotion=%s text=%q", run.id, round, participant.DisplayName, emotion, reply)
 			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStop, "", "", 0)
 
-			if index < len(run.participants)-1 {
+			// 间隔需覆盖所有轮次边界（包括轮末->下一轮首位）：上一位尾音
+			// 还在设备解码队列里（发送端提前量数百毫秒）时，若直接进入
+			// 下一轮，听感上就是上一位没说完下一位就开讲、且尾音被截。
+			isLastTurn := round == rounds && index == len(run.participants)-1
+			if !isLastTurn {
 				if err := sleepDiscussionGap(ctx); err != nil {
 					return
 				}
@@ -289,19 +293,30 @@ func (m *DiscussionManager) SyncDeviceDiscussionMode(deviceID string, set func(b
 
 func (m *DiscussionManager) setDiscussionMode(run *discussionRun, active bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	devices := make(map[string]struct{}, len(run.participants)+1)
 	devices[run.initiator] = struct{}{}
 	for _, participant := range run.participants {
 		devices[participant.DeviceID] = struct{}{}
 	}
+	var managers []*chat.ChatManager
 	for deviceID := range devices {
 		if !active && m.deviceInActiveRunLocked(deviceID, run.id) {
 			continue
 		}
 		if manager, ok := m.app.GetChatManager(deviceID); ok && manager != nil {
-			manager.SetDiscussionActive(active)
+			managers = append(managers, manager)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, manager := range managers {
+		manager.SetDiscussionActive(active)
+		if !active {
+			// 讨论结束：让设备退出聆听回待机，否则实时聆听会话会一直开着
+			// 麦克风，把房间回声/环境声当成用户输入继续自问自答。
+			if err := manager.SendListenStop(); err != nil {
+				log.Warnf("讨论结束向 %s 发送 listen stop 失败: %v", manager.GetDeviceId(), err)
+			}
 		}
 	}
 }

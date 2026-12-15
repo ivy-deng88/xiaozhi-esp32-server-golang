@@ -45,6 +45,7 @@ const (
 	ServerMessageTypeSpeakRequest = "speak_request" // 主动播报请求
 	ServerMessageTypeNotify       = "notify"        // 异步单向语音通知
 	ServerMessageTypePeer         = "peer"          // 机器人对机器人讨论事件
+	ServerMessageTypeListen       = "listen"        // 监听控制消息（服务端->设备，如讨论结束时停聆听）
 )
 
 // peer 消息语义常量
