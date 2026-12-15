@@ -192,11 +192,23 @@ func (t *TTSManager) runSenderLoop(ctx context.Context) {
 	frameDuration := time.Duration(t.clientState.OutputAudioFormat.FrameDuration) * time.Millisecond
 	// 下行音频要比播放位置提前这么多发给设备。原来是 120 ms（两帧），
 	// 网络或解码稍微抖一下设备就断流，听感是开头一段一卡一卡；
-	// 360 ms 仍在设备 1.2 s 的解码队列之内。
-	cacheFrameCount := 360 / t.clientState.OutputAudioFormat.FrameDuration
+	// 360/900/1500 ms 的实测仍不够：发送端写入间隔最大仅数百毫秒、从不
+	// 饿死，设备端接收任务优先级修复后仍有约 1–2s 的成簇到达延迟
+	// （TCP 重传/WiFi 缓冲段），1500ms 提前量在后几轮仍会被延迟吃穿
+	// 造成少量欠载。2100 ms 仍在设备 3s 解码队列（50 帧）余量之内，
+	// 多人讨论轮次间隔 (discussion.gap_ms) 需相应 >= 该提前量。
+	cacheFrameCount := 2100 / t.clientState.OutputAudioFormat.FrameDuration
 	totalFrames := 0
 	currentSentenceFrames := 0
 	playbackTail := time.Time{}
+	// Sender starvation diagnostics: a frame dequeued after playbackTail
+	// already passed means the device-side buffer had drained to silence
+	// before this frame existed to send. Aggregated per TTS turn and logged
+	// at TtsStop ("sender summary") to separate sender starvation from
+	// device-side drops.
+	senderStarved := 0
+	var senderMaxStarve, senderMaxSendGap time.Duration
+	var senderLastSend time.Time
 
 	handleDelayedSentence := func(elem AudioQueueElem) {
 		if elem.Generation != t.currentAudioGeneration() {
@@ -294,6 +306,12 @@ func (t *TTSManager) runSenderLoop(ctx context.Context) {
 				}
 			case AudioQueueKindFrame, AudioQueueKindMediaFrame:
 				now := time.Now()
+				if !playbackTail.IsZero() && now.After(playbackTail.Add(frameDuration)) {
+					senderStarved++
+					if starve := now.Sub(playbackTail); starve > senderMaxStarve {
+						senderMaxStarve = starve
+					}
+				}
 				if playbackTail.IsZero() || now.After(playbackTail) {
 					playbackTail = now
 				}
@@ -318,6 +336,15 @@ func (t *TTSManager) runSenderLoop(ctx context.Context) {
 					if now.After(playbackTail) {
 						playbackTail = now
 					}
+				}
+				{
+					sendNow := time.Now()
+					if !senderLastSend.IsZero() {
+						if gap := sendNow.Sub(senderLastSend); gap > senderMaxSendGap {
+							senderMaxSendGap = gap
+						}
+					}
+					senderLastSend = sendNow
 				}
 				if err := t.serverTransport.SendAudio(elem.Data); err != nil {
 					audioType := "TTS"
@@ -359,6 +386,10 @@ func (t *TTSManager) runSenderLoop(ctx context.Context) {
 				// 新语音段：重置帧计数与播放尾指针
 				totalFrames = 0
 				playbackTail = time.Time{}
+				senderStarved = 0
+				senderMaxStarve = 0
+				senderMaxSendGap = 0
+				senderLastSend = time.Time{}
 			case AudioQueueKindTtsStop:
 				log.Infof("runSenderLoop processing tts stop: device=%s reason=%s state={%s}", t.clientState.DeviceID, normalizeTTSReason(elem.DebugReason), t.debugState())
 				// 等待当前播放尾指针走到最后一帧结束再发 TtsStop
@@ -394,6 +425,9 @@ func (t *TTSManager) runSenderLoop(ctx context.Context) {
 					continue
 				}
 				t.finishTtsStopWithReason(withTTSTurnPlaybackSettled(t.clientState.Ctx), true, nil, elem.DebugReason)
+				log.Infof("sender summary: device=%s frames=%d starved=%d max_starve_ms=%d max_send_gap_ms=%d",
+					t.clientState.DeviceID, totalFrames, senderStarved,
+					senderMaxStarve.Milliseconds(), senderMaxSendGap.Milliseconds())
 				playbackTail = time.Time{}
 				totalFrames = 0
 				currentSentenceFrames = 0
@@ -826,7 +860,7 @@ func (t *TTSManager) sentenceControlDelay() time.Duration {
 	if frameDurationMs <= 0 {
 		return 0
 	}
-	cacheFrameCount := 360 / frameDurationMs
+	cacheFrameCount := 2100 / frameDurationMs
 	return time.Duration(cacheFrameCount*frameDurationMs) * time.Millisecond
 }
 
@@ -1394,6 +1428,15 @@ func (t *TTSManager) handleTts(ctx context.Context, generation uint64, metricCyc
 		}
 		return ctx.Err()
 	}
+	// Synth cadence diagnostics: if the TTS provider delivers chunks slower
+	// than realtime mid-sentence, no sender pacing can save playback -- the
+	// device buffer drains between chunks and the speech stutters. Track
+	// chunk gaps and how far behind realtime synthesis fell (wall elapsed
+	// since first chunk minus audio already pushed).
+	frameDur := time.Duration(t.clientState.OutputAudioFormat.FrameDuration) * time.Millisecond
+	var synthFirst, synthPrev time.Time
+	synthChunks := 0
+	var synthMaxGap, synthMaxLag time.Duration
 	for {
 		select {
 		case <-ctx.Done():
@@ -1418,7 +1461,29 @@ func (t *TTSManager) handleTts(ctx context.Context, generation uint64, metricCyc
 				}) && onEndFunc != nil {
 					onEndFunc(ctx.Err())
 				}
+				if synthChunks > 0 {
+					// Debug-level: one line per sentence; enable when
+					// diagnosing speech stutter (the per-turn
+					// "sender summary" stays at INFO).
+					log.Debugf("synth cadence: device=%s text=%q chunks=%d audio_ms=%d wall_ms=%d max_gap_ms=%d max_lag_ms=%d",
+						t.clientState.DeviceID, llmResponse.Text, synthChunks,
+						int64(synthChunks)*frameDur.Milliseconds(), synthPrev.Sub(synthFirst).Milliseconds(),
+						synthMaxGap.Milliseconds(), synthMaxLag.Milliseconds())
+				}
 				return ctx.Err()
+			}
+			{
+				chunkNow := time.Now()
+				if synthFirst.IsZero() {
+					synthFirst = chunkNow
+				} else if gap := chunkNow.Sub(synthPrev); gap > synthMaxGap {
+					synthMaxGap = gap
+				}
+				if lag := chunkNow.Sub(synthFirst) - time.Duration(synthChunks)*frameDur; lag > synthMaxLag {
+					synthMaxLag = lag
+				}
+				synthPrev = chunkNow
+				synthChunks++
 			}
 			if !firstAudioReported {
 				t.markTtsMetricFirstAudio(ctx, metricCycle)
@@ -2075,7 +2140,7 @@ func (t *TTSManager) sendAudioStream(ctx context.Context, audioChan <-chan []byt
 
 	isStatistic := true
 	//首次发送更长一段音频，根据outputAudioFormat.FrameDuration计算
-	cacheFrameCount := 360 / t.clientState.OutputAudioFormat.FrameDuration
+	cacheFrameCount := 2100 / t.clientState.OutputAudioFormat.FrameDuration
 	/*if cacheFrameCount > 20 || cacheFrameCount < 3 {
 		cacheFrameCount = 5
 	}*/

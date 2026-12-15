@@ -52,6 +52,36 @@ func isRecoverableAsrStreamError(err error) bool {
 	return strings.Contains(msg, "request timeout") || strings.Contains(msg, "task failed: request timeout")
 }
 
+// shouldSuspendAsrStreamTimeout reports whether a recoverable ASR stream
+// timeout should suspend the stream instead of failing the session. When
+// the device is not in a listening state (e.g. ttsStart mid-discussion,
+// where the device sends no uplink for a whole peer turn), an idle cloud
+// ASR task times out after ~23s; restarting is not allowed in that state,
+// but closing the session would truncate the ongoing TTS turn. Suspend
+// and let the next listen start re-arm recognition.
+func shouldSuspendAsrStreamTimeout(ctxErr, err error, restartAllowed bool) bool {
+	return ctxErr == nil && !restartAllowed && isRecoverableAsrStreamError(err)
+}
+
+// isAsrClosedConnectionError reports the "use of closed network connection"
+// read failure the FunASR provider goroutine produces after its context
+// was canceled by a restart. It arrives asynchronously, possibly after
+// the replacement stream already started.
+func isAsrClosedConnectionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "use of closed network connection")
+}
+
+// shouldIgnoreCanceledProviderError reports whether err is the expected
+// late error from the previous ASR provider that we canceled ourselves
+// during a restart/suspend. Treating it as fatal closed the session
+// ~150ms after a successful restart ("use of closed network connection").
+func shouldIgnoreCanceledProviderError(err error, pendingCanceledProviderError bool) bool {
+	return pendingCanceledProviderError && isAsrClosedConnectionError(err)
+}
+
 // AsrMessageSaveCallback 消息保存回调函数类型
 type AsrMessageSaveCallback func(userMsg *schema.Message, messageID string, audioData []float32)
 
@@ -790,6 +820,11 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 		emptyResultWindowStart := time.Now()
 		emptyResultCount := 0
 		asrStreamTimeoutRestarts := 0
+		// Set when we cancel the previous ASR provider ourselves (restart
+		// or suspend below); its goroutine may still deliver one late
+		// "use of closed network connection" error that must not be
+		// treated as fatal.
+		pendingCanceledProviderError := false
 
 		// 可恢复错误短时保护：避免上游持续返回实例失效时无限重连
 		const recoverableErrorProtectWindow = 10 * time.Second
@@ -842,6 +877,7 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 						log.Warnf("ASR 请求超时，重启识别而不是关闭会话: device=%s err=%v", state.DeviceID, err)
 						a.releaseResource()
 						if restartErr := a.RestartAsrRecognition(ctx); restartErr == nil {
+							pendingCanceledProviderError = true
 							resumeAudioIdle()
 							continue
 						} else {
@@ -850,6 +886,19 @@ func (a *ASRManager) StartAsrRecognitionLoop(
 					} else {
 						log.Errorf("ASR 请求超时连续发生 %d 次，关闭会话", asrStreamTimeoutRestarts)
 					}
+				}
+				if shouldSuspendAsrStreamTimeout(ctx.Err(), err, isAllowedToRestart()) {
+					log.Warnf("ASR 请求超时但当前状态不允许重启，挂起等待下一次 listen start: device=%s status=%s err=%v", state.DeviceID, state.Status, err)
+					state.Asr.CancelWithReason("ASRManager.StartAsrRecognitionLoop: stream timeout while restart not allowed")
+					pendingCanceledProviderError = true
+					resumeAudioIdle()
+					continue
+				}
+				if shouldIgnoreCanceledProviderError(err, pendingCanceledProviderError) {
+					pendingCanceledProviderError = false
+					log.Warnf("ASR 重启后收到旧提供者连接关闭错误，忽略并继续等待新流结果: device=%s err=%v", state.DeviceID, err)
+					resumeAudioIdle()
+					continue
 				}
 				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 					log.Debugf("处理asr结果失败，ASR已取消: %v", err)
