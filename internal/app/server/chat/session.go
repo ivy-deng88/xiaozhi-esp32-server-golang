@@ -124,8 +124,9 @@ type ChatSession struct {
 	hookHub      *chathooks.Hub
 	closeHandler func(session *ChatSession, reason string)
 
-	userTextInterceptor UserTextInterceptor
-	discussionActive    func() bool
+	userTextInterceptor   UserTextInterceptor
+	discussionStopHandler DiscussionStopHandler
+	discussionActive      func() bool
 }
 
 type ChatSessionOption func(*ChatSession)
@@ -139,6 +140,12 @@ func WithChatSessionCloseHandler(handler func(session *ChatSession, reason strin
 func WithChatSessionUserTextInterceptor(interceptor UserTextInterceptor) ChatSessionOption {
 	return func(s *ChatSession) {
 		s.userTextInterceptor = interceptor
+	}
+}
+
+func WithChatSessionDiscussionStopHandler(handler DiscussionStopHandler) ChatSessionOption {
+	return func(s *ChatSession) {
+		s.discussionStopHandler = handler
 	}
 }
 
@@ -825,6 +832,14 @@ func (s *ChatSession) scheduleDetectLLM(text string) {
 
 func (s *ChatSession) HandleListenDetect(msg *ClientMessage) error {
 	if s.isDiscussionActive() {
+		// listen detect 只由固件本地唤醒词检测发出（或板载按键模拟唤醒），
+		// 讨论模式下收到它就是用户在主动接管：立刻停掉讨论，而不是等
+		// 用户再隔着其他机器人的 TTS 把「停止讨论」完整喊进 ASR final。
+		// 无唤醒词文本的 detect 不处理，保持原有忽略行为。
+		if strings.TrimSpace(msg.Text) != "" && s.stopDiscussionForIntervention(msg.DeviceID, "wake_detect") {
+			log.Infof("设备 %s 讨论模式唤醒停止讨论: %q", msg.DeviceID, openClawLogSnippet(msg.Text, 32))
+			return nil
+		}
 		log.Debugf("设备 %s 讨论模式忽略 listen detect: %q", msg.DeviceID, openClawLogSnippet(msg.Text, 32))
 		return nil
 	}
@@ -1274,6 +1289,14 @@ func (s *ChatSession) InterruptAndClearTTSQueueWithReason(reason string) {
 // handleAbortMessage 处理中止消息
 func (s *ChatSession) HandleAbortMessage(msg *ClientMessage) error {
 	if s.isDiscussionActive() {
+		// 固件发 abort 只来自用户动作：唤醒词打断、对话键、开始聆听键，
+		// 没有自动触发路径。讨论模式下收到 abort 即用户要接管，直接停
+		// 讨论（此前一律忽略，导致用户唤醒/按键后对方继续发言，与
+		// 「喊停止讨论被 TTS 盖住」叠加后表现为停不下来）。
+		if s.stopDiscussionForIntervention(msg.DeviceID, "abort") {
+			log.Infof("设备 %s 讨论模式 abort 停止讨论", msg.DeviceID)
+			return nil
+		}
 		log.Infof("设备 %s 讨论模式忽略 abort，停止讨论请说停止词", msg.DeviceID)
 		return nil
 	}
@@ -2203,6 +2226,23 @@ func (s *ChatSession) actionDoChat(ctx context.Context, text string, speakerResu
 		return fmt.Errorf("发送带工具的 LLM 请求失败: %v", err)
 	}
 	return nil
+}
+
+// stopDiscussionForIntervention 把讨论模式下的用户主动干预信号（abort、
+// 唤醒词 detect）转交给讨论管理器停止讨论。设备侧消息的 DeviceID 通常为空
+// （固件 JSON 不带该字段），优先用消息里的值，缺失时回退会话自身的设备号。
+func (s *ChatSession) stopDiscussionForIntervention(deviceID string, reason string) bool {
+	if s == nil || s.discussionStopHandler == nil {
+		return false
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" && s.clientState != nil {
+		deviceID = strings.TrimSpace(s.clientState.DeviceID)
+	}
+	if deviceID == "" {
+		return false
+	}
+	return s.discussionStopHandler(deviceID, reason)
 }
 
 func (s *ChatSession) isDiscussionActive() bool {

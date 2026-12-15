@@ -69,8 +69,9 @@ type ChatManager struct {
 	retainedSessionCleanupTarget *ChatSession
 	retainedSessionIdleTimeout   time.Duration
 
-	userTextInterceptor UserTextInterceptor
-	discussionActive    atomic.Bool
+	userTextInterceptor   UserTextInterceptor
+	discussionStopHandler DiscussionStopHandler
+	discussionActive      atomic.Bool
 }
 
 type pendingSpeakRequest struct {
@@ -137,6 +138,18 @@ type UserTextInterceptor func(ctx context.Context, deviceID, text string) (bool,
 func WithUserTextInterceptor(interceptor UserTextInterceptor) ChatManagerOption {
 	return func(c *ChatManager) {
 		c.userTextInterceptor = interceptor
+	}
+}
+
+// DiscussionStopHandler 在讨论模式下收到用户主动干预（设备 abort、唤醒词
+// detect）时被调用，用于立刻停止该设备参与的讨论。返回 true 表示已停止。
+// 这类信号不依赖 ASR 最终文本：隔着另一台机器人的 TTS 喊「停止讨论」时，
+// ASR 经常只听出短片段甚至为空，而唤醒词/abort 是本地确定性信号。
+type DiscussionStopHandler func(deviceID string, reason string) bool
+
+func WithDiscussionStopHandler(handler DiscussionStopHandler) ChatManagerOption {
+	return func(c *ChatManager) {
+		c.discussionStopHandler = handler
 	}
 }
 
@@ -861,6 +874,7 @@ func (c *ChatManager) ensureSessionInternal(allowFreshHello bool) (*ChatSession,
 			c.transformRegistry,
 			WithChatSessionCloseHandler(c.handleSessionClosed),
 			WithChatSessionUserTextInterceptor(c.userTextInterceptor),
+			WithChatSessionDiscussionStopHandler(c.discussionStopHandler),
 			WithChatSessionDiscussionActive(func() bool { return c.discussionActive.Load() }),
 		)
 		c.startingSession = session

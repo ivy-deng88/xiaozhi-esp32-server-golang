@@ -54,9 +54,11 @@ func (m *DiscussionManager) TryHandle(ctx context.Context, deviceID, text string
 		return false, nil
 	}
 
-	if discussion.ContainsKeyword(text, discussionStopKeywords()) {
-		if m.StopForDevice(deviceID, "stop_keyword") {
-			m.speakNotice(deviceID, "讨论已停止")
+	// 停止意图两种形态：配置的完整停止词（停止讨论等），以及实测中隔着
+	// TTS 抢话被 ASR 听成的短句（停。/停车。等）。后者在讨论中普通输入
+	// 本就会被忽略，短句判定收紧在领域层 IsStopUtterance。
+	if discussion.ContainsKeyword(text, discussionStopKeywords()) || discussion.IsStopUtterance(text) {
+		if m.StopDiscussionForDevice(deviceID, "stop_keyword") {
 			return true, nil
 		}
 		return false, nil
@@ -204,6 +206,21 @@ func (m *DiscussionManager) onlineParticipants(participants []discussion.Partici
 		result = append(result, participant)
 	}
 	return result
+}
+
+// StopDiscussionForDevice 停止该设备参与的讨论并播报通知，是所有
+// 用户主动停止路径（停止词、abort、唤醒词 detect）的统一入口。
+// StopForDevice 只负责取消与停音频，通知由这里统一发出，
+// 避免 abort 路径漏播报。返回是否真的停止了一场活动讨论。
+func (m *DiscussionManager) StopDiscussionForDevice(deviceID, reason string) bool {
+	if m == nil || !discussionEnabled() {
+		return false
+	}
+	if !m.StopForDevice(deviceID, reason) {
+		return false
+	}
+	m.speakNotice(deviceID, "讨论已停止")
+	return true
 }
 
 func (m *DiscussionManager) StopForDevice(deviceID, reason string) bool {

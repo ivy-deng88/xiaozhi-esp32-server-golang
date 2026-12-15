@@ -66,6 +66,44 @@ func TestBuildTurnPromptContainsRoleAndTranscript(t *testing.T) {
 	}
 }
 
+func TestIsStopUtterance(t *testing.T) {
+	stopCases := []string{
+		"停。",
+		"停车。",
+		"停下",
+		"停一下吧",
+		"停止",
+		"停止讨论",
+		"别说了",
+		"不要说了",
+		"别讨论。",
+		"不要讨论",
+		"停讨论",
+		"别聊了",
+		"安静",
+	}
+	for _, text := range stopCases {
+		if !IsStopUtterance(text) {
+			t.Fatalf("expected stop utterance: %q", text)
+		}
+	}
+
+	nonStopCases := []string{
+		"",
+		"继续讨论",
+		"今晚咱俩吃个火锅吧。",
+		"停电了怎么办？",
+		"别讨论他腰疼了",
+		"停车场在哪里",
+		"解放东街是个活雷吗？",
+	}
+	for _, text := range nonStopCases {
+		if IsStopUtterance(text) {
+			t.Fatalf("unexpected stop utterance: %q", text)
+		}
+	}
+}
+
 func TestContainsKeyword(t *testing.T) {
 	if !ContainsKeyword("请停止讨论吧", []string{"停止讨论"}) {
 		t.Fatal("expected keyword match")
