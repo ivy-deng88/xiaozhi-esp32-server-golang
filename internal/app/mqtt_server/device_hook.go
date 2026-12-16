@@ -1,6 +1,7 @@
 package mqtt_server
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -39,8 +40,9 @@ func (h *DeviceHook) OnACLCheck(cl *mqttServer.Client, topic string, write bool)
 	}
 
 	if write {
-		// 只允许普通用户发布到 "device-server"
-		if topic == client.MDeviceMockPubTopicPrefix {
+		// 只允许普通用户发布到 "device-server"，以及固件连接后主动发布的生命周期主题
+		// (PublishLifecycle)，该事件由主程序订阅处理并按 device_id 做防伪校验(见 OnPublish)。
+		if topic == client.MDeviceMockPubTopicPrefix || topic == client.MDeviceLifecycleTopic {
 			return true
 		}
 		log.Warnf("禁止普通用户发布到 %s", topic)
@@ -184,6 +186,18 @@ func (h *DeviceHook) OnPublish(cl *mqttServer.Client, pk packets.Packet) (packet
 		log.Info("警告: 无法从客户端ID解析MAC地址:", cl.ID)
 		return pk, nil
 	}
+
+	// 生命周期主题由设备与服务端共同发布(固件连接后发 online、断开前发 offline)：
+	// 不做转发改名，仅校验事件里的 device_id 与连接身份一致，防止设备伪造他机上下线。
+	if pk.TopicName == client.MDeviceLifecycleTopic {
+		var event client.MqttLifecycleEvent
+		if err := json.Unmarshal(pk.Payload, &event); err != nil || event.DeviceID != deviceIDFromClientId(cl.ID) {
+			log.Warnf("丢弃与连接身份不匹配的生命周期事件: clientID=%s deviceID=%s", cl.ID, event.DeviceID)
+			pk.TopicName = "$xiaozhi/invalid-lifecycle"
+		}
+		return pk, nil
+	}
+
 	forwardTopic := fmt.Sprintf("%s%s", client.MDevicePubTopicPrefix, mac)
 
 	pk.TopicName = forwardTopic
