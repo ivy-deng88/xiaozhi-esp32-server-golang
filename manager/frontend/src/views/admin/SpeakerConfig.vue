@@ -22,7 +22,7 @@
         <el-form-item label="服务地址" prop="base_url">
           <el-input 
             v-model="form.base_url" 
-            placeholder="请输入HTTP服务地址，如：http://192.168.208.214:8080"
+            placeholder="请输入HTTP服务地址，如：http://192.168.208.214:4900"
             style="width: 100%"
           />
           <div class="form-tip">
@@ -73,7 +73,7 @@ const formRef = ref()
 const currentConfig = ref(null)
 
 const form = reactive({
-  base_url: 'http://192.168.208.214:8080',
+  base_url: 'http://192.168.208.214:4900',
   threshold: 0.4,
   enabled: true
 })
@@ -83,7 +83,7 @@ const rules = {
     { required: true, message: '请输入服务地址', trigger: 'blur' },
     { 
       pattern: /^https?:\/\/.+/, 
-      message: '请输入有效的HTTP地址，如：http://192.168.208.214:8080', 
+      message: '请输入有效的HTTP地址，如：http://192.168.208.214:4900', 
       trigger: 'blur' 
     }
   ],

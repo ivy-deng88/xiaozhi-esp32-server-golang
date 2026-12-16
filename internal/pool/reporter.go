@@ -28,7 +28,7 @@ func GetStatsReporter() *StatsReporter {
 		// 获取 manager backend URL，优先从环境变量获取，如果环境变量不存在则从配置获取
 		baseURL := util.GetBackendURL()
 		if baseURL == "" {
-			baseURL = "http://localhost:8080" // 默认值
+			baseURL = "http://localhost:4080" // 默认值
 		}
 
 		// 检查是否启用上报

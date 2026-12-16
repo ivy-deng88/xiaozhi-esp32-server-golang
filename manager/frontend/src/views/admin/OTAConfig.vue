@@ -152,7 +152,7 @@ const createDefaultState = () => ({
   signature_key: 'xiaozhi_ota_signature_key',
   test: {
     websocket: {
-      url: 'ws://127.0.0.1:8989/xiaozhi/v1/'
+      url: 'ws://127.0.0.1:4989/xiaozhi/v1/'
     },
     mqtt: {
       enable: true,
@@ -161,7 +161,7 @@ const createDefaultState = () => ({
   },
   external: {
     websocket: {
-      url: 'ws://127.0.0.1:8989/xiaozhi/v1/'
+      url: 'ws://127.0.0.1:4989/xiaozhi/v1/'
     },
     mqtt: {
       enable: false,
@@ -256,7 +256,7 @@ const loadConfig = async () => {
           signature_key: configData.signature_key || 'xiaozhi_ota_signature_key',
           test: {
             websocket: {
-              url: configData.test?.websocket?.url || 'ws://127.0.0.1:8989/xiaozhi/v1/'
+              url: configData.test?.websocket?.url || 'ws://127.0.0.1:4989/xiaozhi/v1/'
             },
             mqtt: {
               enable: configData.test?.mqtt?.enable !== undefined ? configData.test.mqtt.enable : true,
@@ -265,7 +265,7 @@ const loadConfig = async () => {
           },
           external: {
             websocket: {
-              url: configData.external?.websocket?.url || 'ws://127.0.0.1:8989/xiaozhi/v1/'
+              url: configData.external?.websocket?.url || 'ws://127.0.0.1:4989/xiaozhi/v1/'
             },
             mqtt: {
               enable: configData.external?.mqtt?.enable !== undefined ? configData.external.mqtt.enable : false,

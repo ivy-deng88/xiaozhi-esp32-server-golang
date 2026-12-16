@@ -38,7 +38,7 @@ config_provider:          #对应domain/config/中的provider
   update_interval: "5m"   #配置更新间隔，支持时间单位如 "5m", "1h", "30s"
 
 manager:                  #内控管理配置, 对应domain/config/manager/manager.go
-  backend_url: "http://127.0.0.1:8080" #内控地址
+  backend_url: "http://127.0.0.1:4080" #内控地址
   auth_token: "xiaozhi_admin_secret_key" # 控制台内部HTTP接口调用Token（默认值）
   endpoint_auth_token: "xiaozhi_mcp_openclaw_secret_key" # MCP/OpenClaw端点JWT签名校验Token（默认值）
   history_timeout: 5s        # HTTP请求超时时间
@@ -66,14 +66,14 @@ redis:
 # WebSocket服务配置
 websocket:
   host: "0.0.0.0"  # 监听地址，0.0.0.0表示监听所有网卡
-  port: 8989       # WebSocket监听端口
+  port: 4989       # WebSocket监听端口
 
 # MQTT客户端配置（连接外部MQTT服务器）
 mqtt:
   enable: true                # 是否启用MQTT客户端, 当此值为false时会同时关闭udp服务器
   broker: "127.0.0.1"         # MQTT代理服务器地址
   type: "tcp"                 # 连接类型
-  port: 2883                  # MQTT端口
+  port: 4283                  # MQTT端口
   client_id: "xiaozhi_server" # 客户端ID
   username: "admin"           # MQTT用户名
   password: "test!@#"         # MQTT密码
@@ -82,7 +82,7 @@ mqtt:
 mqtt_server:
   enable: true                          # 是否启用MQTT服务器
   listen_host: "0.0.0.0"                # 监听地址
-  listen_port: 2883                     # 监听端口
+  listen_port: 4283                     # 监听端口
   client_id: "xiaozhi_server"           # 服务器客户端ID
   username: "admin"                     # 默认用户名
   password: "test!@#"                   # 默认密码
@@ -98,9 +98,9 @@ mqtt_server:
 # UDP服务配置
 udp:
   external_host: "127.0.0.1"  # 外部访问地址, hello消息时下发的地址
-  external_port: 8990         # 外部访问端口, hello消息时下发的端口
+  external_port: 4990         # 外部访问端口, hello消息时下发的端口
   listen_host: "0.0.0.0"      # 监听地址
-  listen_port: 8990           # 监听端口
+  listen_port: 4990           # 监听端口
 
 # 资源池配置（所有资源类型共享默认配置）
 resource_pools:
@@ -273,7 +273,7 @@ llm:
 # 视觉识别配置
 vision:
   enable_auth: false  # 是否启用身份验证
-  vision_url: "http://192.168.208.214:8989/xiaozhi/api/vision"  # 下发给设备的 视觉API地址
+  vision_url: "http://192.168.208.214:4989/xiaozhi/api/vision"  # 下发给设备的 视觉API地址
   # 视觉语言模型配置
   vllm:
     provider: "aliyun_vision"  # 视觉模型提供商
@@ -298,7 +298,7 @@ ota:
   # 测试环境配置，内部测试用
   test:
     websocket:
-      url: "ws://192.168.208.214:8989/xiaozhi/v1/"  # WebSocket地址
+      url: "ws://127.0.0.1:4989/xiaozhi/v1/"  # WebSocket地址
     mqtt:
       enable: false                # 当为true时，会将 mqtt 配置给设备
       endpoint: "192.168.208.214"  # MQTT端点，可以带端口
@@ -380,5 +380,5 @@ wakeup_words:
 
 voice_identify:
   enable: true
-  base_url: "http://192.168.208.214:8080"
+  base_url: "http://127.0.0.1:4900"
   threshold: 0.4  # 声纹识别阈值，范围 0.0-1.0，默认 0.6

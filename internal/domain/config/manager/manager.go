@@ -53,7 +53,7 @@ func NewManagerUserConfigProvider(config map[string]interface{}) (*ConfigManager
 	}
 	// 如果配置中没有，使用默认值
 	if baseURL == "" {
-		baseURL = "http://localhost:8080" // 默认值
+		baseURL = "http://localhost:4080" // 默认值
 	}
 
 	// 创建Manager HTTP客户端

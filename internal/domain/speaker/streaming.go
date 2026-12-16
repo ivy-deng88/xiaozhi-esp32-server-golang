@@ -52,7 +52,7 @@ func deriveWebSocketURL(baseURL string) string {
 	u, err := url.Parse(baseURL)
 	if err != nil {
 		log.Errorf("解析 base_url 失败: %v, 使用默认值", err)
-		return "ws://localhost:8080/api/v1/speaker/identify_ws"
+		return "ws://localhost:4900/api/v1/speaker/identify_ws"
 	}
 
 	scheme := "ws"

@@ -39,7 +39,7 @@
               <span class="form-hint">IP 复用上方域名；8883 时自动启用 TLS，默认开启认证。</span>
             </el-form-item>
             <el-form-item label="UDP 端口" prop="udpPort" required>
-              <el-input-number v-model="otaForm.udpPort" :min="1" :max="65535" style="width: 100%" placeholder="如 8990" />
+              <el-input-number v-model="otaForm.udpPort" :min="1" :max="65535" style="width: 100%" placeholder="如 4990" />
               <span class="form-hint">外网 IP 复用上方域名，外网端口与监听端口均为本端口；监听主机 0.0.0.0。</span>
             </el-form-item>
           </template>
@@ -183,12 +183,12 @@ const ttsConfigId = ref(null)
 
 const otaForm = reactive({
   host: '',
-  port: 8989,
+  port: 4989,
   protocol: 'http',
   signature_key: 'xiaozhi_ota_signature_key',
   enableMqttUdp: false,
   mqttServerPort: 1883,
-  udpPort: 8990
+  udpPort: 4990
 })
 
 const vadForm = reactive({
@@ -682,7 +682,7 @@ async function saveMqttConfig() {
 
 async function saveUdpConfig() {
   const host = otaForm.host?.trim() || '0.0.0.0'
-  const port = Number(otaForm.udpPort) || 8990
+  const port = Number(otaForm.udpPort) || 4990
   const configData = {
     listen_host: '0.0.0.0',
     listen_port: port,
@@ -1257,7 +1257,7 @@ async function loadOtaIfExists() {
       if (m) {
         otaForm.protocol = m[1] === 'wss' ? 'https' : 'http'
         otaForm.host = m[2]
-        otaForm.port = m[3] ? parseInt(m[3], 10) : 8989
+        otaForm.port = m[3] ? parseInt(m[3], 10) : 4989
       }
     }
     const mqttEnabled = data.test?.mqtt?.enable || data.external?.mqtt?.enable

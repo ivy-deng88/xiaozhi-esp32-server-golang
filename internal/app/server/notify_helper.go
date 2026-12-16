@@ -61,7 +61,7 @@ func resolveNotifyPublicBaseURL() string {
 
 	port := viper.GetInt("websocket.port")
 	if port <= 0 {
-		port = 8989
+		port = 4989
 	}
 	if lanIP := getCachedLocalLANIPv4(); lanIP != "" {
 		return fmt.Sprintf("http://%s:%d", lanIP, port)

@@ -130,7 +130,7 @@ func (s *NotifyService) resolveBaseURL() string {
 	if staticURL != "" {
 		return staticURL
 	}
-	return "http://127.0.0.1:8990"
+	return "http://127.0.0.1:4989"
 }
 
 func (s *NotifyService) getRedisClient() *redis.Client {

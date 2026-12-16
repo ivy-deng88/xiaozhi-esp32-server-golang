@@ -93,9 +93,9 @@ const createDefaultFormState = () => ({
   name: 'UDP配置',
   is_default: true,
   external_host: '192.168.0.208',
-  external_port: 8990,
+  external_port: 4990,
   listen_host: '0.0.0.0',
-  listen_port: 8990
+  listen_port: 4990
 })
 
 const form = reactive(createDefaultFormState())
@@ -147,9 +147,9 @@ const loadConfig = async () => {
       form.name = config.name || 'UDP配置'
       form.is_default = config.is_default ?? true
       form.external_host = String(configData.external_host || '192.168.0.208')
-      form.external_port = Number(configData.external_port) > 0 ? Number(configData.external_port) : 8990
+      form.external_port = Number(configData.external_port) > 0 ? Number(configData.external_port) : 4990
       form.listen_host = String(configData.listen_host || '0.0.0.0')
-      form.listen_port = Number(configData.listen_port) > 0 ? Number(configData.listen_port) : 8990
+      form.listen_port = Number(configData.listen_port) > 0 ? Number(configData.listen_port) : 4990
     } else {
       configId.value = null
       resetForm()

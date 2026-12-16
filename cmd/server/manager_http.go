@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	defaultManagerHTTPPort   = "9000"
+	defaultManagerHTTPPort   = "4080"
 	defaultManagerConfigPath = "manager.json"
 )
 

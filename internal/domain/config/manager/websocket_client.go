@@ -95,7 +95,7 @@ func NewWebSocketClient() *WebSocketClient {
 	// 优先从环境变量获取，如果环境变量不存在则从配置获取
 	baseURL := util.GetBackendURL()
 	if baseURL == "" {
-		baseURL = "http://localhost:8080"
+		baseURL = "http://localhost:4080"
 	}
 
 	return &WebSocketClient{
