@@ -27,7 +27,7 @@ discussion:
   max_participants: 4
   turn_timeout_seconds: 90
   roster_cache_seconds: 60
-  gap_ms: 2400
+  gap_ms: 3400
   transcript_reply_max_chars: 200
   trigger_keywords: ["讨论一下", "商量一下", "聊一聊", "你们说说", "讨论", "商量", "辩论", "聊聊"]
   stop_keywords: ["停止讨论", "结束讨论", "别讨论了", "不要讨论了", "讨论结束"]

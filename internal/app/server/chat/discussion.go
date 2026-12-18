@@ -62,6 +62,23 @@ func (c *ChatManager) TalkWithEmotion(ctx context.Context, message string) (stri
 		return "", "", 0, err
 	}
 
+	if session.isRealtimeAudio() {
+		// 多模态实时会话：不跑本地 LLM/TTS 流水线，把该轮发言以文本注入
+		// 云端会话，等模型说完后拿 transcript 和情绪回来，上行在讨论期间
+		// 由 FeedAudio 门控（见 uplinkGated），不依赖麦克风。
+		timeout := discussionTurnTimeout()
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		text, emotion, intensity, speakErr := session.realtimeAudio.SpeakPrompt(waitCtx, message)
+		if speakErr != nil {
+			if waitCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+				return "", "", 0, fmt.Errorf("讨论发言等待超时: %s", timeout)
+			}
+			return "", "", 0, speakErr
+		}
+		return text, emotion, intensity, nil
+	}
+
 	replyCh := make(chan discussionTurnReply, 1)
 	emotionCh := make(chan discussionTurnReply, 1)
 	ttsTracker := newTTSTurnTracker()
@@ -102,6 +119,10 @@ func (c *ChatManager) TalkWithEmotion(ctx context.Context, message string) (stri
 		if drainErr := ttsTracker.Wait(waitCtx); drainErr != nil {
 			log.Warnf("设备 %s 讨论发言等待 TTS 收尾失败: %v", c.DeviceID, drainErr)
 		}
+		// ttsTracker 只等到合成入队完成，发送端可能还有尾帧没发（2100ms
+		// 提前量节奏在走）。再等到 tts stop 真正下发才返回，否则下一轮
+		// 注入会和本轮尾音在对面设备上叠在一起（实测第一轮因此重叠）。
+		waitTtsSenderDrained(waitCtx, session)
 		return reply.text, reply.emotion, reply.intensity, reply.err
 	case <-c.ctx.Done():
 		return "", "", 0, c.ctx.Err()
@@ -110,6 +131,23 @@ func (c *ChatManager) TalkWithEmotion(ctx context.Context, message string) (stri
 			return "", "", 0, fmt.Errorf("讨论发言等待超时: %s", timeout)
 		}
 		return "", "", 0, waitCtx.Err()
+	}
+}
+
+// waitTtsSenderDrained 等待发送端把本轮 TTS 音频发完（ttsActive 落回 false）。
+// 发送端 finishTtsStop 后 ttsActive=false；无音频的轮次直接通过。
+func waitTtsSenderDrained(ctx context.Context, session *ChatSession) {
+	if session == nil || session.ttsManager == nil {
+		return
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for session.ttsManager.ttsActive.Load() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

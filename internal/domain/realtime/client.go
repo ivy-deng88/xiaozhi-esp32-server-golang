@@ -19,6 +19,9 @@ type ProviderClient interface {
 	ClearAudio() error
 	CreateResponse() error
 	CancelResponse() error
+	// InjectText 向模型会话注入一条文本消息并立即生成一次响应。
+	// 供讨论编排等服务端驱动的轮次使用（不经过麦克风音频）。
+	InjectText(role, text string) error
 	Close() error
 }
 

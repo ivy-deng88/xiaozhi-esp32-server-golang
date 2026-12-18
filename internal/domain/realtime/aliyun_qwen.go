@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,7 +56,7 @@ func ParseAliyunQwenConfig(raw map[string]interface{}) (Config, error) {
 		BaseURL:          DefaultAliyunQwenRealtimeURL,
 		Model:            DefaultAliyunQwenRealtimeModel,
 		Voice:            DefaultAliyunQwenRealtimeVoice,
-		TurnDetection:    "smart_turn",
+		TurnDetection:    "server_vad",
 		InputSampleRate:  16000,
 		OutputSampleRate: 24000,
 		Channels:         1,
@@ -97,6 +98,12 @@ func ParseAliyunQwenConfig(raw map[string]interface{}) (Config, error) {
 	}
 	if cfg.InputSampleRate != 16000 || cfg.OutputSampleRate != 24000 || cfg.Channels != 1 {
 		return Config{}, fmt.Errorf("Qwen Realtime 仅支持 16kHz PCM16 单声道输入和 24kHz PCM16 单声道输出")
+	}
+	// server_vad 是默认轮次判定：静默阈值未显式配置时给 400ms，
+	// 与本地流水线的 VAD 静默阈值对齐。上行门控在服务端做
+	// （讨论/播放期间不 append 音频），云端 VAD 只看得到放行段。
+	if cfg.TurnDetection == "server_vad" && cfg.SilenceDurationMs <= 0 {
+		cfg.SilenceDurationMs = 400
 	}
 	if cfg.TurnDetection == "server_vad" && cfg.SilenceDurationMs > 0 && (cfg.SilenceDurationMs < 200 || cfg.SilenceDurationMs > 6000) {
 		return Config{}, fmt.Errorf("Qwen Realtime silence_duration_ms 必须在 200-6000 之间")
@@ -199,8 +206,16 @@ func (c *AliyunQwenClient) Start(ctx context.Context) error {
 	if c.cfg.Workspace != "" {
 		header.Set("X-DashScope-WorkSpace", c.cfg.Workspace)
 	}
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, endpoint.String(), header)
+	conn, resp, err := websocket.DefaultDialer.DialContext(ctx, endpoint.String(), header)
 	if err != nil {
+		// bad handshake 时把状态码和响应体带进错误：gorilla 默认只返回
+		// "websocket: bad handshake"，403/401 的具体原因（key 与工作空间
+		// 不匹配、模型未开通等）全在 HTTP 响应里，不打出来无法定位。
+		if resp != nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			resp.Body.Close()
+			return fmt.Errorf("连接阿里云 Qwen Realtime 失败: %w (status=%s body=%s)", err, resp.Status, strings.TrimSpace(string(body)))
+		}
 		return fmt.Errorf("连接阿里云 Qwen Realtime 失败: %w", err)
 	}
 	c.conn = conn
@@ -327,6 +342,33 @@ func (c *AliyunQwenClient) ClearAudio() error {
 
 func (c *AliyunQwenClient) CreateResponse() error {
 	return c.send(map[string]interface{}{"type": "response.create"})
+}
+
+// InjectText 注入一条文本消息并立即生成响应（与 sendInitialMessages 同一协议动作，
+// 区别只是运行时调用）。role 为空按 user 处理。
+func (c *AliyunQwenClient) InjectText(role, text string) error {
+	role = strings.ToLower(strings.TrimSpace(role))
+	if role == "" {
+		role = "user"
+	}
+	contentType := "input_text"
+	if role == "assistant" {
+		contentType = "output_text"
+	}
+	if err := c.send(map[string]interface{}{
+		"type": "conversation.item.create",
+		"item": map[string]interface{}{
+			"type": "message",
+			"role": role,
+			"content": []map[string]interface{}{{
+				"type": contentType,
+				"text": text,
+			}},
+		},
+	}); err != nil {
+		return fmt.Errorf("注入文本消息失败: %w", err)
+	}
+	return c.CreateResponse()
 }
 
 func (c *AliyunQwenClient) CancelResponse() error {
