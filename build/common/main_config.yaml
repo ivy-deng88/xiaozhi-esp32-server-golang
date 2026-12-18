@@ -23,11 +23,11 @@ chat:
 # 多设备机器人讨论配置
 discussion:
   enabled: true
-  max_rounds: 2
+  max_rounds: 5
   max_participants: 4
   turn_timeout_seconds: 90
   roster_cache_seconds: 60
-  gap_ms: 400
+  gap_ms: 2400
   transcript_reply_max_chars: 200
   trigger_keywords: ["讨论一下", "商量一下", "聊一聊", "你们说说", "讨论", "商量", "辩论", "聊聊"]
   stop_keywords: ["停止讨论", "结束讨论", "别讨论了", "不要讨论了", "讨论结束"]
@@ -273,7 +273,7 @@ llm:
 # 视觉识别配置
 vision:
   enable_auth: false  # 是否启用身份验证
-  vision_url: "http://192.168.208.214:4989/xiaozhi/api/vision"  # 下发给设备的 视觉API地址
+  vision_url: "http://192.168.31.163:4989/xiaozhi/api/vision"  # 下发给设备的 视觉API地址
   # 视觉语言模型配置
   vllm:
     provider: "aliyun_vision"  # 视觉模型提供商
@@ -298,10 +298,10 @@ ota:
   # 测试环境配置，内部测试用
   test:
     websocket:
-      url: "ws://127.0.0.1:4989/xiaozhi/v1/"  # WebSocket地址
+      url: "ws://192.168.31.163:4989/xiaozhi/v1/"  # WebSocket地址
     mqtt:
       enable: false                # 当为true时，会将 mqtt 配置给设备
-      endpoint: "192.168.208.214"  # MQTT端点，可以带端口
+      endpoint: "192.168.31.163"  # MQTT端点，可以带端口
   # 外部环境配置，线上环境用
   external:
     websocket:
@@ -352,7 +352,7 @@ memory:
   mem0:
     api_key: "your_mem0_api_key_here"
     base_url: "https://api.mem0.ai"
-    enable_search: true         #允许在调用llm之前搜索memory,会有200ms左右延迟  
+    enable_search: true         #允许在调用llm之前搜索memory,会有200ms左右延迟
     search_threshold: 0.5       #搜索阈值,0.5表示只有当搜索到的memory与用户输入的相似度超过0.5时,才会将其加入到llm的输入中
     search_top_k: 3             #搜索TopK,表示搜索到的memory中,相似度最高的TopK个memory会被加入到llm的输入中
   memos:
@@ -362,7 +362,7 @@ memory:
     timeout_ms: 10000
     enable_search: true
     search_top_k: 3
-  
+
 # 启用欢迎语
 enable_greeting: true
 

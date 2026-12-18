@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-CONFIG_FILE="${CONFIG_FILE:-config/config.yaml}"
+CONFIG_FILE="${CONFIG_FILE:-build/common/main_config.yaml}"
 MANAGER_TEMPLATE="${MANAGER_TEMPLATE:-build/common/manager.json}"
 MANAGER_CONFIG="${MANAGER_CONFIG:-manager.local.json}"
 
@@ -103,6 +103,47 @@ try:
         pass
 except OSError:
     raise SystemExit(1)
+PY
+}
+
+# 端口一律从配置文件读，不要再写死 8080/8989：本地改过端口后旧写法会误判未启动。
+manager_port() {
+    python3 - "$MANAGER_CONFIG" "$MANAGER_TEMPLATE" <<'PY'
+import json, sys
+for path in sys.argv[1:]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            port = json.load(f).get("server", {}).get("port")
+        if port:
+            print(port)
+            break
+    except Exception:
+        continue
+PY
+}
+
+server_port() {
+    python3 - "$CONFIG_FILE" <<'PY'
+import re, sys
+section = None
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.rstrip("\n")
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if not line.startswith((" ", "\t")):
+                m = re.match(r"^([A-Za-z0-9_.-]+):", stripped)
+                section = m.group(1) if m else None
+                continue
+            if section == "websocket":
+                m = re.match(r"^\s+port:\s*(\d+)\s*(?:#.*)?$", line)
+                if m:
+                    print(m.group(1))
+                    break
+except Exception:
+    pass
 PY
 }
 
@@ -241,7 +282,10 @@ start_manager() {
     nohup "$MANAGER_BIN" -c "$MANAGER_CONFIG" >>"$MANAGER_LOG" 2>&1 &
     echo $! >"$MANAGER_PID"
 
-    wait_for_port 8080 "manager" "$MANAGER_PID" "$MANAGER_LOG"
+    local mport
+    mport="$(manager_port)"
+    [[ -n "$mport" ]] || die "cannot determine manager port from $MANAGER_CONFIG"
+    wait_for_port "$mport" "manager" "$MANAGER_PID" "$MANAGER_LOG"
 }
 
 start_server() {
@@ -252,8 +296,10 @@ start_server() {
         return
     fi
 
-    if ! port_open 8080; then
-        log "WARNING: no service detected on 127.0.0.1:8080; start manager first"
+    local mport sport
+    mport="$(manager_port)"
+    if [[ -z "$mport" ]] || ! port_open "$mport"; then
+        log "WARNING: no service detected on 127.0.0.1:${mport:-?} (manager); start manager first"
     fi
 
     build_server
@@ -262,7 +308,9 @@ start_server() {
     nohup "$SERVER_BIN" -c "$CONFIG_FILE" >>"$SERVER_LOG" 2>&1 &
     echo $! >"$SERVER_PID"
 
-    wait_for_port 8989 "server" "$SERVER_PID" "$SERVER_LOG"
+    sport="$(server_port)"
+    [[ -n "$sport" ]] || die "cannot determine server websocket.port from $CONFIG_FILE"
+    wait_for_port "$sport" "server" "$SERVER_PID" "$SERVER_LOG"
 }
 
 stop_service() {
@@ -312,8 +360,19 @@ status() {
         log "server:  stopped"
     fi
 
-    port_open 8080 && log "port 8080: open" || log "port 8080: closed"
-    port_open 8989 && log "port 8989: open" || log "port 8989: closed"
+    local mport sport
+    mport="$(manager_port)"
+    sport="$(server_port)"
+    if [[ -n "$mport" ]]; then
+        port_open "$mport" && log "port $mport (manager): open" || log "port $mport (manager): closed"
+    else
+        log "port (manager): unknown"
+    fi
+    if [[ -n "$sport" ]]; then
+        port_open "$sport" && log "port $sport (server): open" || log "port $sport (server): closed"
+    else
+        log "port (server): unknown"
+    fi
 }
 
 show_logs() {
@@ -342,7 +401,7 @@ Commands:
 
 Environment:
   SKIP_BUILD=1                 跳过编译，直接启动已有二进制
-  CONFIG_FILE                  指定主服务配置文件，默认 config/config.yaml
+  CONFIG_FILE                  指定主服务配置文件，默认 build/common/main_config.yaml
   ONNXRUNTIME_INCLUDE_DIR      ONNX Runtime 头文件目录，默认 /usr/local/include/onnxruntime
   ONNXRUNTIME_LIB_DIR          ONNX Runtime 库目录，默认 /usr/local/lib
   TEN_VAD_LIB_DIR              ten-vad 动态库目录，默认 lib/ten-vad/lib/Linux/x64

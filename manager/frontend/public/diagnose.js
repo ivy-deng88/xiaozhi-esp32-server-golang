@@ -14,7 +14,7 @@ console.log('   - User:', localStorage.getItem('user'))
 
 // 检查网络连接
 console.log('3. 检查后端连接:')
-fetch('http://localhost:8080/api/profile')
+fetch('http://localhost:4080/api/profile')
   .then(response => {
     console.log('   - 后端响应状态:', response.status)
     if (response.status === 401) {
