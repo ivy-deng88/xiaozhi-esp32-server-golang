@@ -131,6 +131,7 @@ func (m *DiscussionManager) start(initiator, requestText, topic string, particip
 }
 
 func (m *DiscussionManager) run(ctx context.Context, run *discussionRun) {
+	var transcript []string
 	defer func() {
 		m.mu.Lock()
 		delete(m.active, run.id)
@@ -139,12 +140,21 @@ func (m *DiscussionManager) run(ctx context.Context, run *discussionRun) {
 			m.stopRunAudio(run, "discussion_end")
 		}
 		m.setDiscussionMode(run, false)
+		// 把本场讨论记录写回每台参与设备的对话历史（含被中途停掉的场次，
+		// 只要至少有一轮发言）；之后问「讨论了什么」才答得上来。
+		m.injectDiscussionSummary(run, transcript)
 		run.cancel()
 		log.Infof("讨论结束: id=%s initiator=%s", run.id, run.initiator)
 	}()
 
-	transcript := []string{"用户：" + strings.TrimSpace(run.requestText)}
+	transcript = []string{"用户：" + strings.TrimSpace(run.requestText)}
 	rounds := discussionMaxRounds()
+	// 预生成：上一轮一返回就启动下一轮的完整发言生成（LLM+合成），音频
+	// 用播放压制停在轮次间隔结束才放行，把生成耗时藏进间隔里。
+	// pendingCh 只由预生成协程写入（缓冲为1，讨论停止后协程靠 run ctx
+	// 取消退出、结果落入缓冲通道直接丢弃，不会泄漏或误播）。
+	var pendingCh chan pregenReply
+	var pendingTurnID uint64
 	for round := 1; round <= rounds; round++ {
 		for index, participant := range run.participants {
 			if ctx.Err() != nil {
@@ -159,10 +169,26 @@ func (m *DiscussionManager) run(ctx context.Context, run *discussionRun) {
 			}
 
 			turnID := uint64((round-1)*len(run.participants) + index + 1)
+			if pendingCh != nil && pendingTurnID != turnID {
+				pendingCh = nil // 预生成目标已变化（如参与者离线跳过），丢弃旧结果引用
+			}
 			m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateStart, "", "", 0)
 
 			prompt := discussion.BuildTurnPrompt(run.topic, run.participants, participant, transcript, round, rounds)
-			reply, emotion, emotionIntensity, err := manager.TalkWithEmotion(ctx, prompt)
+			var reply, emotion string
+			var emotionIntensity int
+			var err error
+			if pendingCh != nil {
+				select {
+				case res := <-pendingCh:
+					pendingCh = nil
+					reply, emotion, emotionIntensity, err = res.text, res.emotion, res.intensity, res.err
+				case <-ctx.Done():
+					return
+				}
+			} else {
+				reply, emotion, emotionIntensity, err = manager.TalkWithEmotion(ctx, prompt)
+			}
 			if err != nil {
 				log.Warnf("讨论 id=%s 第 %d 轮 %s 发言失败: %v", run.id, round, participant.DisplayName, err)
 				m.sendPeerSpeech(run, participant, turnID, msgdata.MessageStateAbort, "", "", 0)
@@ -186,12 +212,87 @@ func (m *DiscussionManager) run(ctx context.Context, run *discussionRun) {
 			// 间隔需覆盖所有轮次边界（包括轮末->下一轮首位）：上一位尾音
 			// 还在设备解码队列里（发送端提前量数百毫秒）时，若直接进入
 			// 下一轮，听感上就是上一位没说完下一位就开讲、且尾音被截。
+			// 预生成模式下间隔不睡死：下一轮的生成立刻在后台启动，音频被
+			// 压制到间隔结束才放行，生成耗时被间隔吸收；不能预生成时回退
+			// 原来的串行睡间隔。
 			isLastTurn := round == rounds && index == len(run.participants)-1
 			if !isLastTurn {
-				if err := sleepDiscussionGap(ctx); err != nil {
+				if ch, nextTurnID, ok := m.launchNextDiscussionTurn(ctx, run, transcript, round, index, rounds); ok {
+					pendingCh, pendingTurnID = ch, nextTurnID
+				} else if err := sleepDiscussionGap(ctx); err != nil {
 					return
 				}
 			}
+		}
+	}
+}
+
+// pregenReply 预生成协程的单轮结果。
+type pregenReply struct {
+	text      string
+	emotion   string
+	intensity int
+	err       error
+}
+
+// launchNextDiscussionTurn 为下一轮发言提前启动生成：先把下一台设备的
+// TTS 出声压到间隔结束（holdUntil），再在后台跑完整轮次。返回结果通道与
+// 目标轮次 ID；不能预生成（离线/实时模式/无会话）时 ok=false 回退串行。
+// 协程挂在 run 的 ctx 上：讨论被停止时 TalkWithEmotion 随 ctx 取消返回，
+// 结果落进缓冲通道后协程退出，不会误播下一轮。
+func (m *DiscussionManager) launchNextDiscussionTurn(ctx context.Context, run *discussionRun, transcript []string, round, index, rounds int) (chan pregenReply, uint64, bool) {
+	nextRound, nextIndex := round, index+1
+	if nextIndex >= len(run.participants) {
+		nextRound, nextIndex = round+1, 0
+	}
+	if nextRound > rounds {
+		return nil, 0, false
+	}
+	nextParticipant := run.participants[nextIndex]
+	nextManager, ok := m.app.GetChatManager(nextParticipant.DeviceID)
+	if !ok || nextManager == nil || nextManager.GetTransportType() == "" || !nextManager.CanDiscussionPregenerate() {
+		return nil, 0, false
+	}
+	if !nextManager.SetDiscussionPlaybackHoldUntil(time.Now().Add(discussionGapDuration())) {
+		return nil, 0, false
+	}
+	nextPrompt := discussion.BuildTurnPrompt(run.topic, run.participants, nextParticipant, transcript, nextRound, rounds)
+	nextTurnID := uint64((nextRound-1)*len(run.participants) + nextIndex + 1)
+	ch := make(chan pregenReply, 1)
+	go func() {
+		text, emotion, intensity, err := nextManager.TalkWithEmotion(ctx, nextPrompt)
+		ch <- pregenReply{text: text, emotion: emotion, intensity: intensity, err: err}
+	}()
+	return ch, nextTurnID, true
+}
+
+// injectDiscussionSummary 把本场讨论的完整记录总结写回每台参与设备的
+// 内存对话历史（不落库，服务端重启即失效；长度由对话历史上限控制）。
+// 对方的话原本只以 peer 事件展示、不进本机历史，讨论结束后问「讨论了
+// 什么」会答不上来；注入一条总结消息后，本次会话内后续对话就能引用它。
+func (m *DiscussionManager) injectDiscussionSummary(run *discussionRun, transcript []string) {
+	if run == nil || len(transcript) < 2 {
+		return // 只有用户原话、没有任何一轮发言，不值得写回
+	}
+	body := strings.Join(transcript, "\n")
+	if runes := []rune(body); len(runes) > 1800 {
+		body = string(runes[:1800])
+	}
+	topic := strings.TrimSpace(run.topic)
+	if topic == "" {
+		topic = strings.TrimSpace(run.requestText)
+	}
+	for _, participant := range run.participants {
+		var others []string
+		for _, other := range run.participants {
+			if other.DeviceID != participant.DeviceID {
+				others = append(others, other.DisplayName)
+			}
+		}
+		summary := fmt.Sprintf("【刚才的讨论记录】你和%s一起讨论了「%s」。以下是完整记录：\n%s\n讨论已经结束。之后用户问起这次讨论时，根据以上记录如实回答，不要说没有参与。",
+			strings.Join(others, "、"), topic, body)
+		if manager, ok := m.app.GetChatManager(participant.DeviceID); ok && manager != nil {
+			manager.AddDiscussionSummaryToHistory(summary)
 		}
 	}
 }
@@ -267,6 +368,8 @@ func (m *DiscussionManager) stopRunAudio(run *discussionRun, reason string) {
 		if session == nil || session.IsClosing() {
 			continue
 		}
+		// 清除预生成设置的出声压制，避免残留截止时间拖住停止后的正常对话。
+		manager.ClearDiscussionPlaybackHold()
 		session.StopSpeakingWithReason(true, "discussion_stop:"+reason)
 	}
 }
@@ -445,12 +548,16 @@ func trimDiscussionReply(text string, maxChars int) string {
 	return string(runes[:maxChars])
 }
 
-func sleepDiscussionGap(ctx context.Context) error {
+func discussionGapDuration() time.Duration {
 	gap := time.Duration(viper.GetInt("discussion.gap_ms")) * time.Millisecond
 	if gap <= 0 {
 		gap = 400 * time.Millisecond
 	}
-	timer := time.NewTimer(gap)
+	return gap
+}
+
+func sleepDiscussionGap(ctx context.Context) error {
+	timer := time.NewTimer(discussionGapDuration())
 	defer timer.Stop()
 	select {
 	case <-timer.C:

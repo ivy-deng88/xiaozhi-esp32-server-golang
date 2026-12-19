@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudwego/eino/schema"
 	"github.com/spf13/viper"
 
 	log "xiaozhi-esp32-server-golang/logger"
@@ -111,6 +112,47 @@ func (c *ChatManager) TalkWithEmotion(ctx context.Context, message string) (stri
 		}
 		return "", "", 0, waitCtx.Err()
 	}
+}
+
+// CanDiscussionPregenerate 报告本会话能否被讨论编排提前预生成下一轮发言。
+// 实时多模态会话不走本地 LLM/TTS 队列，不适用预生成+压制这套机制。
+func (c *ChatManager) CanDiscussionPregenerate() bool {
+	session := c.GetSession()
+	return session != nil && !session.isRealtimeAudio()
+}
+
+// SetDiscussionPlaybackHoldUntil 把本会话下一轮 TTS 的出声时刻压到 at 之后。
+// 预生成启动前由编排层设置，生成在后台进行、音频在截止时间后才开始合成。
+func (c *ChatManager) SetDiscussionPlaybackHoldUntil(at time.Time) bool {
+	session := c.GetSession()
+	if session == nil || session.ttsManager == nil || session.isRealtimeAudio() {
+		return false
+	}
+	session.ttsManager.SetPlaybackHoldUntil(at)
+	return true
+}
+
+// ClearDiscussionPlaybackHold 清除出声压制（讨论停止时调用，避免残留截止时间
+// 拖住停止后的正常对话首轮合成；即便不清，截止时间过期后也会自动失效）。
+func (c *ChatManager) ClearDiscussionPlaybackHold() {
+	session := c.GetSession()
+	if session == nil || session.ttsManager == nil {
+		return
+	}
+	session.ttsManager.SetPlaybackHoldUntil(time.Time{})
+}
+
+// AddDiscussionSummaryToHistory 把一场讨论的总结记录写回本设备内存对话历史。
+// 讨论中对方的发言原本只以 peer 事件展示、不进本机历史，结束后问「讨论了
+// 什么」会答不上来；编排层在结束时注入这条总结。与普通消息不同，它只进
+// 内存、不落库：服务端重启后失效，普通对话历史仍按原有机制持久化。
+// 历史长度由 ClientState.AddMessage 的上限统一控制。
+func (c *ChatManager) AddDiscussionSummaryToHistory(summary string) {
+	session := c.GetSession()
+	if session == nil || session.IsClosing() {
+		return
+	}
+	session.clientState.AddMessage(&schema.Message{Role: schema.User, Content: summary})
 }
 
 func discussionTurnTimeout() time.Duration {

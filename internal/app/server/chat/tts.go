@@ -128,6 +128,40 @@ type TTSManager struct {
 
 	ttsMetricMu    sync.Mutex
 	ttsMetricState ttsMetricState
+
+	// playbackHoldUntil 为 Unix 毫秒时间戳：TTS 队列在本时刻之前不开始合成。
+	// 讨论预生成用它把下一轮音频压到轮次间隔结束才放行；<=0 或已过期不拦截。
+	playbackHoldUntil atomic.Int64
+}
+
+// SetPlaybackHoldUntil 设置 TTS 合成压制截止时间（零值表示清除）。
+func (t *TTSManager) SetPlaybackHoldUntil(at time.Time) {
+	if at.IsZero() {
+		t.playbackHoldUntil.Store(0)
+		return
+	}
+	t.playbackHoldUntil.Store(at.UnixMilli())
+}
+
+// waitPlaybackHold 等到压制截止时间；ctx 取消（如打断）时立即返回。
+func (t *TTSManager) waitPlaybackHold(ctx context.Context) error {
+	for {
+		until := t.playbackHoldUntil.Load()
+		if until <= 0 {
+			return nil
+		}
+		if wait := time.Until(time.UnixMilli(until)); wait <= 0 {
+			return nil
+		} else {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
 }
 
 // NewTTSManager 只接受WithClientState
@@ -1324,6 +1358,14 @@ func (t *TTSManager) processTTSQueue(ctx context.Context) {
 		if t.shouldDropTTSQueueItem(item) {
 			cancel()
 			t.dismissTTSQueueItem(item, context.Canceled)
+			continue
+		}
+
+		// 讨论预生成压制：本轮音频在截止时间前不开始合成（生成已提前在跑，
+		// 这里只压住出声时机）；打断时 item.ctx 会被取消，直接丢弃。
+		if err := t.waitPlaybackHold(item.ctx); err != nil {
+			cancel()
+			t.dismissTTSQueueItem(item, err)
 			continue
 		}
 

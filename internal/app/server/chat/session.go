@@ -126,6 +126,7 @@ type ChatSession struct {
 
 	userTextInterceptor   UserTextInterceptor
 	discussionStopHandler DiscussionStopHandler
+	peerTtsTextsProvider  PeerTtsTextsProvider
 	discussionActive      func() bool
 }
 
@@ -152,6 +153,12 @@ func WithChatSessionDiscussionStopHandler(handler DiscussionStopHandler) ChatSes
 func WithChatSessionDiscussionActive(active func() bool) ChatSessionOption {
 	return func(s *ChatSession) {
 		s.discussionActive = active
+	}
+}
+
+func WithChatSessionPeerTtsTextsProvider(provider PeerTtsTextsProvider) ChatSessionOption {
+	return func(s *ChatSession) {
+		s.peerTtsTextsProvider = provider
 	}
 }
 
@@ -1738,6 +1745,15 @@ func (s *ChatSession) isInterruptPhrase(text string) bool {
 	return false
 }
 
+// peerRecentTtsTexts 返回同用户其他设备在回声保护期内的最近 TTS 文本；
+// 未注入提供者时返回 nil（跨设备回声抑制不生效，本机回声逻辑不变）。
+func (s *ChatSession) peerRecentTtsTexts() [][]string {
+	if s == nil || s.clientState == nil || s.peerTtsTextsProvider == nil {
+		return nil
+	}
+	return s.peerTtsTextsProvider(s.clientState.DeviceID)
+}
+
 func (s *ChatSession) shouldDropTtsEcho(text string) bool {
 	if s == nil || s.clientState == nil || strings.TrimSpace(text) == "" {
 		return false
@@ -1746,29 +1762,52 @@ func (s *ChatSession) shouldDropTtsEcho(text string) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(text)
-	if !s.clientState.IsTtsEchoGuardActive() {
-		return false
-	}
 	normalized := normalizeEchoText(trimmed)
 	recentTexts := s.clientState.GetRecentTtsTexts()
-	// 1) 与刚播报的文本相似 → 一定是回声。
-	//    必须优先于短指令白名单：欢迎语“你好，我是小智…”的 AEC 残留最常被识别成
-	//    “好”，而“好”本身就在短指令白名单里，先做白名单判定会让回声直接变成用户输入。
-	for _, ttsText := range recentTexts {
-		if textLooksLikeTtsEcho(text, ttsText) {
-			log.Infof("设备 %s 丢弃疑似 TTS 回声: asr=%q tts=%q", s.clientState.DeviceID, trimmed, ttsText)
+	ownGuardActive := s.clientState.IsTtsEchoGuardActive()
+	peerTextsList := s.peerRecentTtsTexts()
+	if !ownGuardActive && len(peerTextsList) == 0 {
+		return false
+	}
+	if ownGuardActive {
+		// 1) 与刚播报的文本相似 → 一定是回声。
+		//    必须优先于短指令白名单：欢迎语“你好，我是小智…”的 AEC 残留最常被识别成
+		//    “好”，而“好”本身就在短指令白名单里，先做白名单判定会让回声直接变成用户输入。
+		for _, ttsText := range recentTexts {
+			if textLooksLikeTtsEcho(text, ttsText) {
+				log.Infof("设备 %s 丢弃疑似 TTS 回声: asr=%q tts=%q", s.clientState.DeviceID, trimmed, ttsText)
+				return true
+			}
+		}
+		// 1b) 回声经常把相邻两句播报连在一起再被识别错几个字，例如
+		//     "开始了，这个不是小红帽" ← "开始了，" + "这个故事讲的是小红帽…"。
+		//     逐句比较时多出来的那半句刚好把编辑距离顶过阈值，拼起来再比一次。
+		//     只拼最近三句：窗口太长会把无关的真实短句也凑成匹配。
+		if joined := joinRecentTtsTexts(recentTexts, 3); joined != "" {
+			if textLooksLikeTtsEcho(text, joined) {
+				log.Infof("设备 %s 丢弃跨句拼接的 TTS 回声: asr=%q", s.clientState.DeviceID, trimmed)
+				return true
+			}
+		}
+	}
+	// 1c) 跨设备回声：同房间另一台设备正在播 TTS，其声音被本设备麦克风听成
+	//     用户输入；两台人设互相点名时还会自发对聊（实测 2026-12-19）。
+	//     与本机回声同一套相似度判定，逐台设备逐句 + 最近三句拼接各比一次。
+	//     提供者只返回回声保护期内的对端文本，窗口外不参与判定。
+	for _, peerTexts := range peerTextsList {
+		for _, ttsText := range peerTexts {
+			if textLooksLikeTtsEcho(text, ttsText) {
+				log.Infof("设备 %s 丢弃疑似跨设备 TTS 回声: asr=%q peer_tts=%q", s.clientState.DeviceID, trimmed, ttsText)
+				return true
+			}
+		}
+		if joined := joinRecentTtsTexts(peerTexts, 3); joined != "" && textLooksLikeTtsEcho(text, joined) {
+			log.Infof("设备 %s 丢弃疑似跨设备拼接 TTS 回声: asr=%q", s.clientState.DeviceID, trimmed)
 			return true
 		}
 	}
-	// 1b) 回声经常把相邻两句播报连在一起再被识别错几个字，例如
-	//     "开始了，这个不是小红帽" ← "开始了，" + "这个故事讲的是小红帽…"。
-	//     逐句比较时多出来的那半句刚好把编辑距离顶过阈值，拼起来再比一次。
-	//     只拼最近三句：窗口太长会把无关的真实短句也凑成匹配。
-	if joined := joinRecentTtsTexts(recentTexts, 3); joined != "" {
-		if textLooksLikeTtsEcho(text, joined) {
-			log.Infof("设备 %s 丢弃跨句拼接的 TTS 回声: asr=%q", s.clientState.DeviceID, trimmed)
-			return true
-		}
+	if !ownGuardActive {
+		return false
 	}
 	// 2) 与播报内容无关的明确短指令（停/换一个/等一下…）始终放行，保证可打断。
 	if s.isCommonShortUserCommand(trimmed) {
@@ -2045,6 +2084,15 @@ func (s *ChatSession) actionDoChat(ctx context.Context, text string, speakerResu
 				}
 			}
 			log.Infof("设备 %s 处于讨论模式，忽略普通输入: %q", deviceID, openClawLogSnippet(trimmedText, 64))
+			return nil
+		}
+
+		// 欢迎语播放期间，唤醒词音频被 ASR 转成的最终文本与 detect 路径
+		// 重复触发：detect 已决定播欢迎语（见 HandleListenDetect），这条
+		// ASR 结果若再走 LLM 会和欢迎语双路抢话并产生第二段回复，直接忽略。
+		if (s.clientState.IsWelcomeSpeaking || s.clientState.IsWelcomePlaying) &&
+			isWakeupWord(removePunctuation(trimmedText)) {
+			log.Infof("设备 %s 忽略唤醒词回声ASR结果（欢迎语进行中）: %q", deviceID, openClawLogSnippet(trimmedText, 64))
 			return nil
 		}
 

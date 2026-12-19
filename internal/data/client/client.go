@@ -208,6 +208,11 @@ func (c *ClientState) GetDeviceIDOrAgentID() string {
 	return c.DeviceID
 }
 
+// maxDialogueMessages 限制单会话内存对话历史保留条数。
+// 所有读取都走 GetMessages(count) 的尾部窗口（最大取 20 条），
+// 超出上限的旧消息直接丢弃，避免长会话无限增长。
+const maxDialogueMessages = 120
+
 // 历史消息相关的方法开始
 func (c *ClientState) AddMessage(msg *schema.Message) {
 	if msg == nil {
@@ -217,6 +222,9 @@ func (c *ClientState) AddMessage(msg *schema.Message) {
 	c.Dialogue.mu.Lock()
 	defer c.Dialogue.mu.Unlock()
 	c.Dialogue.Messages = append(c.Dialogue.Messages, msg)
+	if excess := len(c.Dialogue.Messages) - maxDialogueMessages; excess > 0 {
+		c.Dialogue.Messages = append([]*schema.Message(nil), c.Dialogue.Messages[excess:]...)
+	}
 }
 
 func (c *ClientState) GetMessages(count int) []*schema.Message {

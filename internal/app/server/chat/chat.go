@@ -71,6 +71,7 @@ type ChatManager struct {
 
 	userTextInterceptor   UserTextInterceptor
 	discussionStopHandler DiscussionStopHandler
+	peerTtsTextsProvider  PeerTtsTextsProvider
 	discussionActive      atomic.Bool
 }
 
@@ -150,6 +151,17 @@ type DiscussionStopHandler func(deviceID string, reason string) bool
 func WithDiscussionStopHandler(handler DiscussionStopHandler) ChatManagerOption {
 	return func(c *ChatManager) {
 		c.discussionStopHandler = handler
+	}
+}
+
+// PeerTtsTextsProvider 返回同用户其他设备最近播报的 TTS 文本（每台设备一个
+// 列表），供跨设备回声抑制比对。实现方应只返回处于回声保护期内（正在或
+// 刚播完 TTS）的设备文本，窗口外文本不返回。
+type PeerTtsTextsProvider func(excludeDeviceID string) [][]string
+
+func WithPeerTtsTextsProvider(provider PeerTtsTextsProvider) ChatManagerOption {
+	return func(c *ChatManager) {
+		c.peerTtsTextsProvider = provider
 	}
 }
 
@@ -876,6 +888,7 @@ func (c *ChatManager) ensureSessionInternal(allowFreshHello bool) (*ChatSession,
 			WithChatSessionUserTextInterceptor(c.userTextInterceptor),
 			WithChatSessionDiscussionStopHandler(c.discussionStopHandler),
 			WithChatSessionDiscussionActive(func() bool { return c.discussionActive.Load() }),
+			WithChatSessionPeerTtsTextsProvider(c.peerTtsTextsProvider),
 		)
 		c.startingSession = session
 		c.startingSessionDone = make(chan struct{})

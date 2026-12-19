@@ -33,6 +33,16 @@ func TestSanitizeTTSResponseText(t *testing.T) {
 			in:   `代码里写 {"a":1}`,
 			want: `代码里写 {"a":1}`,
 		},
+		{
+			name: "leading emoji",
+			in:   `😊 有什么可以帮到你的吗？`,
+			want: ` 有什么可以帮到你的吗？`,
+		},
+		{
+			name: "emoji in the middle and zwj sequence",
+			in:   `好主意👍咱们周末去👨‍👩‍👧爬山！`,
+			want: `好主意咱们周末去爬山！`,
+		},
 	}
 
 	for _, tt := range tests {

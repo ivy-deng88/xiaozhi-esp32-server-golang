@@ -115,6 +115,38 @@ func TestShouldDropTtsEchoRequiresActiveGuard(t *testing.T) {
 	}
 }
 
+func TestShouldDropTtsEchoCrossDevice(t *testing.T) {
+	setViperValueForTest(t, "wakeup_words", []string{"你好小智", "你好小黄", "你好小红"})
+	state := &data_client.ClientState{DeviceID: "device-b"}
+	session := &ChatSession{
+		clientState: state,
+		peerTtsTextsProvider: func(excludeDeviceID string) [][]string {
+			if excludeDeviceID != "device-b" {
+				t.Fatalf("provider excludeDeviceID = %q, want device-b", excludeDeviceID)
+			}
+			return [][]string{{"哼！", "又是你这个蠢货！", "小黄？你怎么突然变成小黄了！"}}
+		},
+	}
+
+	// 本机无播报（无回声保护期）时，对端正在播报的文本被本机听到也应丢弃。
+	if !session.shouldDropTtsEcho("又是你这个蠢货") {
+		t.Fatal("peer TTS echo should be dropped without own echo guard")
+	}
+	// 与对端播报无关的用户输入放行。
+	if session.shouldDropTtsEcho("今天天气怎么样") {
+		t.Fatal("unrelated user input should be allowed")
+	}
+	// 唤醒词豁免：不会被当成对端回声丢弃。
+	if session.shouldDropTtsEcho("你好小红") {
+		t.Fatal("wakeup word should not be dropped as peer echo")
+	}
+
+	session.peerTtsTextsProvider = nil
+	if session.shouldDropTtsEcho("又是你这个蠢货") {
+		t.Fatal("without peer provider, peer-like text should be allowed")
+	}
+}
+
 func TestCheckExitWordsUsesConfiguredWordsAndDefaults(t *testing.T) {
 	session := &ChatSession{clientState: &data_client.ClientState{}}
 

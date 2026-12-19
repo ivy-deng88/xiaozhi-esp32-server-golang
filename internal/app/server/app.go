@@ -357,9 +357,11 @@ func (a *App) OnNewConnection(transport types.IConn) {
 	// 创建新的ChatManager
 	var userTextInterceptor chat.UserTextInterceptor
 	var discussionStopHandler chat.DiscussionStopHandler
+	var peerTtsTextsProvider chat.PeerTtsTextsProvider
 	if a.discussionManager != nil {
 		userTextInterceptor = a.discussionManager.TryHandle
 		discussionStopHandler = a.discussionManager.StopDiscussionForDevice
+		peerTtsTextsProvider = a.peerRecentTtsTextsForDevice
 	}
 
 	chatManager, err := chat.NewChatManager(
@@ -367,6 +369,7 @@ func (a *App) OnNewConnection(transport types.IConn) {
 		transport,
 		chat.WithUserTextInterceptor(userTextInterceptor),
 		chat.WithDiscussionStopHandler(discussionStopHandler),
+		chat.WithPeerTtsTextsProvider(peerTtsTextsProvider),
 	)
 	if err != nil {
 		log.Errorf("创建chatManager失败: %v", err)
